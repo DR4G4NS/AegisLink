@@ -3,9 +3,17 @@ package dev.aegis.remote.relay
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 class MainTest {
+    @Test
+    fun loopbackBindingIsExplicitAndInvalidValuesCannotOpenTheListener() {
+        assertEquals("0.0.0.0", relayBindHost(null))
+        assertEquals("127.0.0.1", relayBindHost("true"))
+        assertFailsWith<IllegalStateException> { relayBindHost("yes") }
+    }
+
     @Test
     fun readsRawUtf8TokenHashSecretFromEnvironment() {
         val secret = "0".repeat(32)

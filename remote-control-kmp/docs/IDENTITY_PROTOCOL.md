@@ -50,8 +50,8 @@ Rules:
 
 1. Android verifies version, structure, expiry, target binding, canonical
    signature, and pins before making a pairing request.
-2. The capability is short lived, can be consumed once, and is never rendered
-   as a manual backup secret.
+2. The desktop presents the short-lived, single-use capability only in the
+   signed QR code. After expiry or use, pairing requires a fresh QR.
 3. The QR contains no password, private key, permanent access token, or recovery
    secret.
 4. Windows displays the Android identity and fingerprint for explicit approval.

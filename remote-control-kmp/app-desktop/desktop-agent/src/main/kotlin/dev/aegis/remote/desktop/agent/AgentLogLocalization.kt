@@ -310,6 +310,19 @@ fun DesktopAgentState.localizedRelayConfigurationMessage(languageTag: String): S
             if (spanish) "Configuración del relay cargada" else "Relay configuration loaded"
         }
 
+        RelayConfigurationMessageCode.Paused -> {
+            if (spanish) "Relay en pausa. LAN y Tailscale siguen disponibles." else "Relay paused. LAN and Tailscale remain available."
+        }
+
+        RelayConfigurationMessageCode.Connecting -> {
+            if (spanish) "Conectando con el relay…" else "Connecting to the relay…"
+        }
+
+        RelayConfigurationMessageCode.Reconnecting -> {
+            val seconds = relayConfigurationMessageContext["retrySeconds"]
+            if (spanish) "Relay sin conexión. Nuevo intento en $seconds s." else "Relay offline. Retrying in ${seconds}s."
+        }
+
         RelayConfigurationMessageCode.ValidationFailed -> {
             localizedRelayValidationMessage(spanish)
         }
@@ -359,10 +372,10 @@ fun DesktopAgentState.localizedRelayConfigurationMessage(languageTag: String): S
         }
 
         RelayConfigurationMessageCode.ConnectionFailed -> {
-            if (spanish) {
-                "No se pudo conectar con el relay"
+            if (relayConfigurationMessageContext["reason"] == "transport") {
+                if (spanish) "El relay no responde. Comprueba la dirección y el servicio." else "Relay unreachable. Check its address and service."
             } else {
-                "Failed to connect to the relay"
+                if (spanish) "No se pudo conectar con el relay" else "Failed to connect to the relay"
             }
         }
 
@@ -437,9 +450,9 @@ private fun DesktopAgentState.localizedRelayValidationMessage(spanish: Boolean):
 
         RelayValidationReason.CompleteHttpUrlRequired -> {
             if (spanish) {
-                "Usa una URL completa que empiece con http:// o https://"
+                "Usa una dirección HTTPS sin parámetros. Solo se permite HTTP en este equipo."
             } else {
-                "Use a complete URL beginning with http:// or https://"
+                "Use an HTTPS address without query parameters. HTTP is limited to this computer."
             }
         }
 

@@ -16,6 +16,7 @@ import dev.aegis.remote.core.model.StunTurnConfig
 import dev.aegis.remote.core.model.TurnConfig
 import dev.aegis.remote.core.model.WebRtcIceTransportPolicy
 import dev.aegis.remote.core.nat.TurnConfigProvider
+import dev.aegis.remote.core.routing.BasicConnectionRouteManager
 import dev.aegis.remote.core.routing.ConnectionRouteManager
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -24,6 +25,24 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 
 class PrepareVisualSessionUseCaseTest {
+    @Test
+    fun visualSessionUsesPreferredVpnOnlyWhileReachable() =
+        runTest {
+            val vpn = HostAddress("100.64.0.10", 48291)
+            val pc = profile().copy(vpnHost = vpn)
+            var available = true
+            val manager =
+                BasicConnectionRouteManager(
+                    healthChecker = { RouteHealth(it.type, available = available || it is ConnectionRoute.LanRoute) },
+                    clock = { 100L },
+                    preferVpn = { true },
+                )
+            val prepare = PrepareVisualSessionUseCase(manager, clock = { 100L })
+            assertEquals(ConnectionRoute.VpnRoute(vpn), prepare(pc).route)
+            available = false
+            assertEquals(ConnectionRoute.LanRoute(pc.localHost), prepare(pc).route)
+        }
+
     @Test
     fun customInternetAddressUsesDirectSignalingAndStun() =
         runTest {

@@ -1,5 +1,7 @@
 package dev.aegis.remote.desktop.agent
 
+import com.sun.jna.platform.win32.KnownFolders
+import com.sun.jna.platform.win32.Shell32Util
 import com.sun.jna.platform.win32.User32
 import dev.aegis.remote.core.model.DesktopSessionEnvironment
 import dev.aegis.remote.core.model.selectBackend
@@ -11,6 +13,7 @@ import kotlinx.serialization.Serializable
 import java.awt.GraphicsEnvironment
 import java.net.ServerSocket
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 
@@ -497,21 +500,40 @@ fun locateWindowsOpenSshScriptDirectory(): Path? {
                 generateSequence(directory) { it.parent }.take(5).forEach(::add)
             }
         }
-    val candidates =
-        explicitCandidates +
-            roots.flatMap { root ->
-                listOf(
-                    root.resolve("provisioning/openssh"),
-                    root.resolve("packaging/windows/openssh"),
-                )
-            }
-    return candidates
-        .map { candidate -> candidate.normalize() }
-        .distinct()
-        .firstOrNull { directory ->
-            WINDOWS_OPENSSH_SCRIPT_NAMES.all { script -> Files.isRegularFile(directory.resolve(script)) }
+    return selectWindowsOpenSshScriptDirectory(explicitCandidates, roots) {
+        if (System.getProperty("os.name", "").startsWith("Windows", ignoreCase = true)) {
+            Path.of(Shell32Util.getKnownFolderPath(KnownFolders.FOLDERID_ProgramFilesX64))
+        } else {
+            null
         }
+    }
 }
+
+internal fun selectWindowsOpenSshScriptDirectory(
+    explicitCandidates: List<Path>,
+    roots: List<Path>,
+    programFiles: () -> Path?,
+): Path? {
+    // A source checkout can be an ancestor of the portable app. Its build scripts are
+    // not the installed service and cannot validate that service's binary location.
+    val packaged = roots.map { it.resolve("provisioning/openssh") }
+    (explicitCandidates + packaged).firstOrNull(::hasOpenSshScripts)?.let { return it.normalize() }
+    val installed =
+        runCatching {
+            val base = programFiles()?.takeIf { it.isAbsolute }?.toRealPath() ?: return@runCatching null
+            val install = base.resolve("Aegis Remote Desktop")
+            val scripts = install.resolve("provisioning/openssh")
+            scripts.takeIf {
+                isInstalledFile(install.resolve("Aegis Remote Desktop.exe")) &&
+                    WINDOWS_OPENSSH_SCRIPT_NAMES.all { script -> isInstalledFile(scripts.resolve(script)) }
+            }
+        }.getOrNull()
+    return installed ?: roots.map { it.resolve("packaging/windows/openssh") }.firstOrNull(::hasOpenSshScripts)?.normalize()
+}
+
+private fun hasOpenSshScripts(directory: Path): Boolean = WINDOWS_OPENSSH_SCRIPT_NAMES.all { Files.isRegularFile(directory.resolve(it)) }
+
+private fun isInstalledFile(path: Path): Boolean = Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && path.toRealPath() == path
 
 private fun isPortAvailable(port: Int): Boolean =
     runCatching {

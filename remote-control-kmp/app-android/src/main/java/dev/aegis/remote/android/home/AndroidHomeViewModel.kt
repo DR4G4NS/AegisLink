@@ -39,9 +39,11 @@ import dev.aegis.remote.android.security.encodePrivateKeyCredentials
 import dev.aegis.remote.android.service.AegisSessionService
 import dev.aegis.remote.android.ui.components.labelRes
 import dev.aegis.remote.android.webrtc.AndroidLocalProtocolClient
-import dev.aegis.remote.android.webrtc.AndroidRtcLiveStats
 import dev.aegis.remote.android.webrtc.AndroidWebRtcViewerSession
+import dev.aegis.remote.android.webrtc.activeNetworkIsCellular
+import dev.aegis.remote.android.withAegisLocale
 import dev.aegis.remote.android.wol.AndroidWakeOnLanSender
+import dev.aegis.remote.android.wol.wakeDestinationOrNull
 import dev.aegis.remote.core.clipboard.ClipboardSyncDecision
 import dev.aegis.remote.core.input.KeyCode
 import dev.aegis.remote.core.input.MouseButtonType
@@ -63,7 +65,6 @@ import dev.aegis.remote.core.model.RelayDeviceId
 import dev.aegis.remote.core.model.RouteDiagnostics
 import dev.aegis.remote.core.model.SessionId
 import dev.aegis.remote.core.model.SshCredentialsRef
-import dev.aegis.remote.core.model.StunTurnConfig
 import dev.aegis.remote.core.model.VideoConfig
 import dev.aegis.remote.core.model.WakeOnLanCapability
 import dev.aegis.remote.core.model.WakeOnLanConfig
@@ -95,6 +96,8 @@ import dev.aegis.remote.core.sftp.SftpSession
 import dev.aegis.remote.core.sftp.SftpTransferCancellation
 import dev.aegis.remote.core.sftp.TransferProgress
 import dev.aegis.remote.core.sftp.TransferResumeCapability
+import dev.aegis.remote.core.storage.RecentConnectionRepository
+import dev.aegis.remote.core.terminal.TerminalFrame
 import dev.aegis.remote.core.terminal.TerminalInput
 import dev.aegis.remote.core.terminal.TerminalKeyStroke
 import dev.aegis.remote.core.terminal.TerminalSession
@@ -113,6 +116,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -122,6 +126,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -130,8 +137,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.SurfaceViewRenderer
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
@@ -150,6 +155,9 @@ class AndroidHomeViewModel internal constructor(
     private val credentialStore = dependencies.credentialStore
     private val deviceIdentityStore = dependencies.deviceIdentityStore
     private val localPairingClient = dependencies.localPairingClient
+
+    // Reuse the pinned transport across announcements and connections. Each probe still sends a fresh authorization request.
+    private val lanRediscovery by lazy { AndroidLanRediscovery(localPairingClient, getApplication()) }
     private val localPairingQrPayloadParser = dependencies.localPairingQrPayloadParser
     private val localPairingQrVerifier = dependencies.localPairingQrVerifier
     private val localPairingCrypto = dependencies.localPairingCrypto
@@ -236,6 +244,7 @@ class AndroidHomeViewModel internal constructor(
 
     private val terminalCoordinator: TerminalCoordinator by lazy {
         TerminalCoordinator(
+            strings = { getApplication<Application>().withAegisLocale().resources },
             state = state,
             scope = viewModelScope,
             cleanupScope = cleanupScope,
@@ -251,6 +260,7 @@ class AndroidHomeViewModel internal constructor(
 
     private val sftpCoordinator: SftpCoordinator by lazy {
         SftpCoordinator(
+            strings = { getApplication<Application>().withAegisLocale().resources },
             state = state,
             scope = viewModelScope,
             cleanupScope = cleanupScope,
@@ -270,7 +280,6 @@ class AndroidHomeViewModel internal constructor(
                 state = state,
                 scope = viewModelScope,
                 cleanupScope = cleanupScope,
-                application = getApplication(),
                 repository = repository,
                 credentialStore = credentialStore,
                 localPairingClient = localPairingClient,
@@ -280,7 +289,7 @@ class AndroidHomeViewModel internal constructor(
                 localPairingIdentityStore = dependencies.localPairingIdentityStore,
                 deviceIdentityStore = deviceIdentityStore,
                 sshEnrollmentKeyStore = sshEnrollmentKeyStore,
-                sshHealthChecker = sshHealthChecker,
+                checkPairedSsh = { profile, pairingUrl -> profileCoordinator.checkSshHealth(profile, pairingUrl) },
                 updateState = { update -> _state.update(update) },
             ),
         )
@@ -294,14 +303,17 @@ class AndroidHomeViewModel internal constructor(
             repository = repository,
             credentialStore = credentialStore,
             sshHealthChecker = sshHealthChecker,
+            resolveSshRoute = ::resolveSshRoute,
             routeManager = ::routeManager,
             updateState = { update -> _state.update(update) },
         )
     }
 
+    private val appForeground = MutableStateFlow(false)
     private val processLifecycleObserver =
         object : DefaultLifecycleObserver {
             override fun onStop(owner: LifecycleOwner) {
+                appForeground.value = false
                 visualCoordinator.onApplicationBackground()
             }
 
@@ -310,24 +322,18 @@ class AndroidHomeViewModel internal constructor(
                 if (backgroundedAt != null) {
                     visualCoordinator.onApplicationForeground(System.currentTimeMillis() - backgroundedAt)
                 }
-                viewModelScope.launch { probePairedHostAuthorization() }
+                appForeground.value = true
             }
         }
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(processLifecycleObserver)
         viewModelScope.launch {
-            startLanRediscoveryLoop()
-        }
-        viewModelScope.launch {
-            startHostPresenceExpiryLoop()
-        }
-        viewModelScope.launch {
-            delay(1_500L)
-            while (true) {
-                probePairedHostAuthorization()
-                delay(3_000L)
-            }
+            combine(state, appForeground) { current, foreground -> current.shouldMonitorHosts(foreground) }
+                .distinctUntilChanged()
+                .collectLatest { enabled ->
+                    if (enabled) monitorPairedHosts()
+                }
         }
         viewModelScope.launch {
             repository.observeProfiles().collect { profiles ->
@@ -344,6 +350,7 @@ class AndroidHomeViewModel internal constructor(
             val pendingRotation = runCatching { deviceIdentityStore.pendingRotation() }.rethrowCancellation().getOrNull()
             if (config != null || pendingRotation != null) {
                 _state.update {
+                    if (it.relay != RelayUiState()) return@update it
                     it.copy(
                         relay =
                             it.relay.copy(
@@ -396,7 +403,7 @@ class AndroidHomeViewModel internal constructor(
             AndroidHomeAction.BackToList -> {
                 pairingCoordinator.cancel(resetDraft = true)
                 _state.update {
-                    it.copy(screen = AndroidHomeScreenMode.List, selectedProfileId = null, routeDiagnosticsVisible = false)
+                    it.copy(screen = AndroidHomeScreenMode.List, selectedProfileId = null, draft = null, routeDiagnosticsVisible = false)
                 }
             }
 
@@ -405,6 +412,10 @@ class AndroidHomeViewModel internal constructor(
                     it.copy(
                         screen = AndroidHomeScreenMode.Detail,
                         selectedProfileId = action.id,
+                        draft = null,
+                        sshHealth = SshHealthUiState(),
+                        wakeOnLan = WolUiState(),
+                        routeTesting = false,
                         routeDiagnostics = null,
                         routeDiagnosticsVisible = false,
                     )
@@ -458,7 +469,7 @@ class AndroidHomeViewModel internal constructor(
             }
 
             AndroidHomeAction.ClearTerminalOutput -> {
-                _state.update { it.copy(terminal = it.terminal.copy(output = "")) }
+                terminalCoordinator.clearOutput()
             }
 
             AndroidHomeAction.ResizeTerminal -> {
@@ -715,7 +726,7 @@ class AndroidHomeViewModel internal constructor(
 
             AndroidHomeAction.ShowRelay -> {
                 _state.update {
-                    it.copy(screen = AndroidHomeScreenMode.Relay, relay = it.relay.copy(message = null))
+                    it.copy(screen = AndroidHomeScreenMode.Relay, relay = it.relay.copy(directResult = null))
                 }
             }
 
@@ -724,11 +735,18 @@ class AndroidHomeViewModel internal constructor(
             }
 
             AndroidHomeAction.RemoveDirectAccess -> {
+                if (state.value.relay.busy) return
                 val profile = state.value.profiles.firstOrNull { it.id == state.value.selectedProfileId } ?: return
+                _state.update { it.copy(relay = it.relay.copy(busy = true, directResult = null)) }
                 viewModelScope.launch {
-                    runCatching { repository.saveProfile(profile.copy(vpnHost = null, remoteSshPort = null, advertisedEndpoints = emptyList())) }
-                        .rethrowCancellation()
-                        .onFailure { error -> _state.update { it.copy(errorMessage = error.message) } }
+                    val removed =
+                        runCatching {
+                            val latest = checkNotNull(repository.getProfile(profile.id))
+                            check(sameDirectAccess(latest, profile))
+                            repository.saveProfile(latest.copy(vpnHost = null, remoteSshPort = null, advertisedEndpoints = emptyList()))
+                            setPreferredTailscale(getApplication(), profile, false)
+                        }.rethrowCancellation()
+                    finishDirectAccess(profile.id, if (removed.isSuccess) R.string.remote_removed else R.string.remote_remove_failed)
                 }
             }
 
@@ -749,6 +767,12 @@ class AndroidHomeViewModel internal constructor(
             is AndroidHomeAction.SetVisualFullscreen -> {
                 _state.update { state ->
                     state.copy(visual = state.visual.copy(fullscreen = action.enabled))
+                }
+            }
+
+            AndroidHomeAction.TogglePointerPrecision -> {
+                _state.update { state ->
+                    state.copy(visual = state.visual.copy(precisePointer = !state.visual.precisePointer))
                 }
             }
 
@@ -827,9 +851,7 @@ class AndroidHomeViewModel internal constructor(
             }
 
             is AndroidHomeAction.UpdateRelayDraft -> {
-                _state.update {
-                    it.copy(relay = action.relay)
-                }
+                relayCoordinator.updateDraft(action.relay)
             }
 
             AndroidHomeAction.RegisterRelayDevice -> {
@@ -846,12 +868,6 @@ class AndroidHomeViewModel internal constructor(
 
             AndroidHomeAction.RequestTurnCredentials -> {
                 relayCoordinator.requestTurnCredentials()
-            }
-
-            AndroidHomeAction.ShowAddProfile -> {
-                _state.update {
-                    it.copy(screen = AndroidHomeScreenMode.AddProfile, selectedProfileId = null, draft = AddProfileDraft())
-                }
             }
 
             AndroidHomeAction.EditSelectedProfile -> {
@@ -966,38 +982,54 @@ class AndroidHomeViewModel internal constructor(
         )
 
     private suspend fun resolveSshRoute(profile: DeviceProfile): SshRoutePlan {
-        if (profile.localProtocolTokenRef != null) {
-            val outcome = AndroidLanRediscovery(AndroidLocalPairingClient(), getApplication()).probeAuthorization(profile)
-            check(outcome != LanHostSyncOutcome.Ignored && outcome != LanHostSyncOutcome.HostUnlinked) {
-                getApplication<Application>().getString(R.string.direct_open_pc)
-            }
-            applyLanHostSync(profile, outcome)
-            val refreshed = (outcome as? LanHostSyncOutcome.HostUpdated)?.profile ?: profile
-            check(refreshed.permissions.terminal && refreshed.permissions.sftp) {
-                getApplication<Application>().getString(R.string.direct_access_denied)
-            }
-        }
-        return ResolveSshRouteUseCase(routeManager()).invoke(profile)
+        val resolver = ResolveSshRouteUseCase(routeManager())
+        if (profile.localProtocolTokenRef == null) return resolver(profile)
+        val app = getApplication<Application>()
+        return authorizedSshRoute(
+            profile = profile,
+            probe = { resolver(it) },
+            authorize = {
+                withContext(Dispatchers.IO) {
+                    val preferRemote =
+                        prefersTailscale(app, profile) ||
+                            (profile.hasTailscaleAddress() && runCatching { activeNetworkIsCellular(app) }.rethrowCancellation().getOrDefault(false))
+                    lanRediscovery.probeAuthorization(profile, preferRemote = preferRemote)
+                }
+            },
+            applyOutcome = {
+                if (it == LanHostSyncOutcome.HostReachable) markHostSeen(profile.id) else applyPresenceOutcome(profile, it)
+            },
+            latest = { withContext(Dispatchers.IO) { repository.getProfile(profile.id) } },
+            unavailable = { app.getString(R.string.direct_open_pc) },
+            denied = { app.getString(R.string.direct_access_denied) },
+        )
     }
 
     @Suppress("TooGenericExceptionCaught") // UI operation boundary: report failure while preserving coroutine cancellation.
     private fun saveDirectAccess(draft: DirectAccessDraft) {
+        if (state.value.relay.busy) return
         val profile = state.value.profiles.firstOrNull { it.id == state.value.selectedProfileId } ?: return
-        val application = getApplication<Application>()
         val candidate =
             runCatching { draft.applyTo(profile) }.getOrElse {
-                _state.update { it.copy(relay = it.relay.copy(message = application.getString(R.string.direct_invalid_address))) }
+                _state.update { it.copy(relay = it.relay.copy(directResult = R.string.direct_invalid_address)) }
                 return
             }
         if (candidate.localAgentCertificateFingerprint == null || candidate.authorizedDeviceId == null) {
-            _state.update { it.copy(relay = it.relay.copy(message = application.getString(R.string.direct_pair_first))) }
+            _state.update { it.copy(relay = it.relay.copy(directResult = R.string.direct_pair_first)) }
             return
         }
-        _state.update { it.copy(relay = it.relay.copy(busy = true, message = null)) }
+        _state.update { it.copy(relay = it.relay.copy(busy = true, directResult = null)) }
         viewModelScope.launch {
             try {
-                repository.saveProfile(candidate)
-                val outcome = AndroidLanRediscovery(AndroidLocalPairingClient(), application).probeAuthorization(candidate, remoteOnly = true)
+                val outcome = lanRediscovery.probeAuthorization(candidate, remoteOnly = true)
+                val latest = checkNotNull(repository.getProfile(profile.id))
+                check(sameDirectAccess(latest, profile))
+                val changed = DirectAccessDraft.from(profile) != DirectAccessDraft.from(candidate)
+                if (changed && !canReplaceDirectAccess(profile, outcome)) {
+                    finishDirectAccess(profile.id, R.string.direct_previous_kept)
+                    return@launch
+                }
+                if (changed && outcome != LanHostSyncOutcome.HostUnlinked) repository.saveProfile(draft.applyTo(latest))
                 applyLanHostSync(candidate, outcome)
                 val message =
                     when (outcome) {
@@ -1005,36 +1037,61 @@ class AndroidHomeViewModel internal constructor(
                         LanHostSyncOutcome.HostUnlinked -> R.string.direct_access_denied
                         else -> R.string.direct_verified
                     }
-                _state.update { it.copy(relay = it.relay.copy(busy = false, message = application.getString(message))) }
+                finishDirectAccess(profile.id, message)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                showDirectAccessCheckFailure()
+                finishDirectAccess(profile.id, R.string.direct_check_failed)
             }
         }
     }
 
-    private fun showDirectAccessCheckFailure() {
-        val message = getApplication<Application>().getString(R.string.direct_check_failed)
-        _state.update { it.copy(relay = it.relay.copy(busy = false, message = message)) }
+    private fun finishDirectAccess(
+        profileId: DeviceProfileId,
+        messageId: Int,
+    ) {
+        _state.update {
+            val selected = it.selectedProfileId == profileId
+            it.copy(
+                relay = it.relay.copy(busy = false, directResult = messageId.takeIf { selected }),
+                routeDiagnosticsVisible = it.routeDiagnosticsVisible && !selected,
+            )
+        }
     }
 
+    private suspend fun monitorPairedHosts(): Unit =
+        coroutineScope {
+            launch { startLanRediscoveryLoop() }
+            launch { startHostPresenceExpiryLoop() }
+            val clients = mutableMapOf<DeviceProfileId, AndroidLanRediscovery>()
+            while (true) {
+                probePairedHostAuthorization(clients)
+                delay(3_000L)
+            }
+        }
+
     private suspend fun startLanRediscoveryLoop() {
-        val rediscovery = AndroidLanRediscovery(AndroidLocalPairingClient(), getApplication())
         val localFingerprint =
             runCatching { deviceIdentityStore.getOrCreate().publicIdentity.fingerprint }
                 .rethrowCancellation()
                 .getOrNull()
         while (true) {
-            val announce = runCatching { rediscovery.receiveAnnounce(2_000) }.rethrowCancellation().getOrNull()
+            val announce =
+                runCatching { lanRediscovery.receiveAnnounce(2_000) }
+                    .rethrowCancellation()
+                    .getOrElse {
+                        // A missing interface or denied multicast bind must not spin on the IO dispatcher.
+                        delay(1_000L)
+                        null
+                    }
             if (announce == null) continue
-            state.value.profiles.toList().forEach { profile ->
-                if (profile.localAgentCertificateFingerprint.isNullOrBlank()) return@forEach
+            state.value.profiles.forEach { profile ->
+                if (!profile.canProbePresence() || !HostPresenceTracker.matches(profile, announce)) return@forEach
                 val outcome =
-                    runCatching { rediscovery.syncAnnouncedHost(profile, announce, localFingerprint) }
+                    runCatching { lanRediscovery.syncAnnouncedHost(profile, announce, localFingerprint) }
                         .rethrowCancellation()
                         .getOrDefault(LanHostSyncOutcome.Ignored)
-                applyLanHostSync(profile, outcome)
+                applyPresenceOutcome(profile, outcome)
             }
         }
     }
@@ -1067,16 +1124,22 @@ class AndroidHomeViewModel internal constructor(
         _state.update { it.copy(hostPresence = HostPresenceTracker.markSeen(it.hostPresence, id, nowEpochMillis)) }
     }
 
-    private suspend fun probePairedHostAuthorization() =
+    private suspend fun probePairedHostAuthorization(clients: MutableMap<DeviceProfileId, AndroidLanRediscovery>) =
         coroutineScope {
-            state.value.profiles
-                .toList()
+            val current = state.value
+            val profiles = current.profiles.filter { it.canProbePresence() }
+            clients.keys.retainAll(profiles.map { it.id }.toSet())
+            val now = System.currentTimeMillis()
+            profiles
+                .filterNot { current.hasRecentHostCheck(it.id, now) }
                 .map { profile ->
+                    val rediscovery =
+                        clients.getOrPut(profile.id) {
+                            // Each client caches a single TLS context and rechecks the expected pin on every request.
+                            val client = AndroidLocalPairingClient(connectTimeoutMillis = 800, readTimeoutMillis = 1_200)
+                            AndroidLanRediscovery(client, getApplication())
+                        }
                     async {
-                        if (profile.authorizedDeviceId.isNullOrBlank() || profile.localAgentCertificateFingerprint.isNullOrBlank()) return@async
-                        // Keep a full probe cycle below the presence expiry, with an independent certificate pin per PC.
-                        val client = AndroidLocalPairingClient(connectTimeoutMillis = 800, readTimeoutMillis = 1_200)
-                        val rediscovery = AndroidLanRediscovery(client, getApplication())
                         val outcome =
                             runCatching { rediscovery.probeAuthorization(profile) }
                                 .rethrowCancellation()
@@ -1084,11 +1147,25 @@ class AndroidHomeViewModel internal constructor(
                         if (outcome == LanHostSyncOutcome.Ignored) {
                             _state.update { it.copy(hostPresence = HostPresenceTracker.markUnreachable(it.hostPresence, profile.id)) }
                         }
-                        applyLanHostSync(profile, outcome)
+                        applyPresenceOutcome(profile, outcome)
                     }
                 }.awaitAll()
             Unit
         }
+
+    private suspend fun applyPresenceOutcome(
+        profile: DeviceProfile,
+        outcome: LanHostSyncOutcome,
+    ) {
+        when (outcome) {
+            LanHostSyncOutcome.Ignored -> return
+
+            // Deleting the last profile stops monitoring. Finish the matching credential cleanup first.
+            LanHostSyncOutcome.HostUnlinked -> withContext(NonCancellable) { applyLanHostSync(profile, outcome) }
+
+            else -> applyLanHostSync(profile, outcome)
+        }
+    }
 
     private suspend fun applyLanHostSync(
         profile: DeviceProfile,
@@ -1159,128 +1236,89 @@ class AndroidHomeViewModel internal constructor(
 
     private fun sendWakeOnLan() {
         val current = state.value
+        if (current.wakeOnLan.busy) return
         val profile = current.profiles.firstOrNull { it.id == current.selectedProfileId } ?: return
-        if (!profile.permissions.wakeOnLan) {
-            _state.update {
-                it.copy(wakeOnLan = WolUiState(message = getApplication<Application>().getString(R.string.wol_not_authorized)))
-            }
-            return
-        }
         val config = profile.wakeOnLanConfig
-        if (config == null) {
-            _state.update {
-                it.copy(wakeOnLan = WolUiState(message = getApplication<Application>().getString(R.string.wol_not_configured)))
-            }
-            return
+        when {
+            !profile.permissions.wakeOnLan -> return wakeError(R.string.wol_not_authorized)
+            config == null -> return wakeError(R.string.wol_not_configured)
+            config.capability != WakeOnLanCapability.Supported -> return wakeError(R.string.wol_not_capable)
+            config.wakeDestinationOrNull() == null -> return wakeError(R.string.wake_invalid_adapter)
         }
-        if (config.capability != WakeOnLanCapability.Supported) {
-            _state.update {
-                it.copy(
-                    wakeOnLan =
-                        WolUiState(
-                            packetSent = false,
-                            message = config.capabilityReason ?: getApplication<Application>().getString(R.string.wol_not_capable),
-                        ),
-                )
-            }
-            return
-        }
-        _state.update {
-            it.copy(
-                wakeOnLan = WolUiState(sending = true, message = getApplication<Application>().getString(R.string.wol_sending)),
-            )
-        }
+        val app = getApplication<Application>()
+        val sending = WolUiState(sending = true, message = app.getString(R.string.wol_sending))
+        _state.update { it.copy(wakeOnLan = sending) }
         viewModelScope.launch {
-            runCatching { wakeOnLanSender.send(config) }
-                .rethrowCancellation()
-                .onSuccess { result ->
-                    val reachable = awaitWakeReachability(profile)
-                    _state.update {
-                        it.copy(
-                            wakeOnLan =
-                                WolUiState(
-                                    sending = false,
-                                    packetSent = result.packetSent,
-                                    hostReachable = reachable,
-                                    message =
-                                        if (reachable) {
-                                            getApplication<Application>().getString(R.string.wol_sent_reachable)
-                                        } else {
-                                            getApplication<Application>().getString(R.string.wol_sent_unconfirmed)
-                                        },
-                                ),
-                        )
-                    }
-                }.onFailure { error ->
-                    _state.update {
-                        it.copy(
-                            wakeOnLan =
-                                WolUiState(
-                                    sending = false,
-                                    packetSent = false,
-                                    message = error.message ?: getApplication<Application>().getString(R.string.wol_failed),
-                                ),
-                        )
-                    }
-                }
+            val sent = runCatching { wakeOnLanSender.send(config) }.rethrowCancellation().getOrNull()
+            if (state.value.selectedProfileId != profile.id || state.value.wakeOnLan !== sending) return@launch
+            if (sent?.packetSent != true) {
+                wakeError(R.string.wake_send_failed)
+                return@launch
+            }
+            val waiting = sending.copy(packetSent = true, message = app.getString(R.string.wake_confirming))
+            _state.update { it.copy(wakeOnLan = waiting) }
+            val online = awaitWakeReachability(profile.id, waiting)
+            _state.update {
+                if (it.selectedProfileId != profile.id || it.wakeOnLan !== waiting) return@update it
+                val message = app.getString(if (online) R.string.wol_sent_reachable else R.string.wol_sent_unconfirmed)
+                it.copy(wakeOnLan = waiting.copy(sending = false, hostReachable = online, message = message))
+            }
         }
+    }
+
+    // Use fresh paired-host presence. An open SSH port alone cannot identify this PC.
+    private suspend fun awaitWakeReachability(
+        profileId: DeviceProfileId,
+        waiting: WolUiState,
+    ): Boolean {
+        val sentAt = System.currentTimeMillis()
+        return withTimeoutOrNull(WOL_CONFIRMATION_TIMEOUT_MILLIS) {
+            state.first {
+                val presence = it.presenceOf(profileId)
+                it.selectedProfileId != profileId || it.wakeOnLan !== waiting ||
+                    (presence.status == HostPresenceStatus.Online && (presence.lastSeenEpochMillis ?: 0L) >= sentAt)
+            }
+        } != null
+    }
+
+    private fun wakeError(messageId: Int) {
+        val message = getApplication<Application>().getString(messageId)
+        _state.update { it.copy(wakeOnLan = WolUiState(error = true, message = message)) }
     }
 
     private fun selectWakeOnLanAdapter(config: WakeOnLanConfig) {
         val current = state.value
         val profile = current.profiles.firstOrNull { it.id == current.selectedProfileId } ?: return
-        if (config !in profile.availableWakeOnLanConfigs) {
-            _state.update {
-                it.copy(wakeOnLan = WolUiState(message = getApplication<Application>().getString(R.string.wol_adapter_mismatch)))
-            }
-            return
-        }
+        if (current.wakeOnLan.busy || config == profile.wakeOnLanConfig) return
+        if (!profile.permissions.wakeOnLan) return wakeError(R.string.wol_not_authorized)
+        if (config !in profile.availableWakeOnLanConfigs) return wakeError(R.string.wol_adapter_mismatch)
+        if (config.wakeDestinationOrNull() == null) return wakeError(R.string.wake_invalid_adapter)
+        val saving = WolUiState(saving = true)
+        _state.update { it.copy(wakeOnLan = saving) }
         viewModelScope.launch {
-            repository.saveProfile(profile.copy(wakeOnLanConfig = config))
-            _state.update {
-                it.copy(
-                    wakeOnLan =
-                        WolUiState(
-                            message =
-                                getApplication<Application>().getString(
-                                    R.string.wol_adapter_selected,
-                                    config.adapterName ?: config.adapterId ?: config.macAddress.value,
-                                ),
-                        ),
-                )
+            val saved =
+                runCatching {
+                    val latest = checkNotNull(repository.getProfile(profile.id))
+                    check(latest.permissions.wakeOnLan && config in latest.availableWakeOnLanConfigs)
+                    repository.saveProfile(latest.copy(wakeOnLanConfig = config))
+                }.rethrowCancellation()
+            if (state.value.selectedProfileId != profile.id || state.value.wakeOnLan !== saving) return@launch
+            if (saved.isFailure) {
+                wakeError(R.string.wake_save_failed)
+            } else {
+                val label = config.adapterName ?: config.adapterId ?: config.macAddress.value
+                val message = getApplication<Application>().getString(R.string.wol_adapter_selected, label)
+                _state.update { it.copy(wakeOnLan = WolUiState(message = message)) }
             }
         }
     }
-
-    private suspend fun awaitWakeReachability(profile: DeviceProfile): Boolean =
-        withContext(Dispatchers.IO) {
-            repeat(WOL_CONFIRMATION_ATTEMPTS) { attempt ->
-                if (attempt > 0) delay(WOL_CONFIRMATION_INTERVAL_MILLIS)
-                val reachable =
-                    runCatching {
-                        Socket().use { socket ->
-                            socket.connect(
-                                InetSocketAddress(profile.localHost.host, profile.sshPort),
-                                WOL_CONNECT_TIMEOUT_MILLIS,
-                            )
-                        }
-                    }.isSuccess
-                if (reachable) return@withContext true
-            }
-            false
-        }
 
     private suspend fun markProfileConnected(
         profileId: DeviceProfileId,
         routeType: dev.aegis.remote.core.model.ConnectionRouteType,
     ) {
-        repository.getProfile(profileId)?.let { current ->
-            repository.saveProfile(
-                current.copy(
-                    lastConnectedAtEpochMillis = System.currentTimeMillis(),
-                    lastSuccessfulRoute = routeType,
-                ),
-            )
+        if (repository is RecentConnectionRepository) {
+            repository.recordConnection(profileId, routeType.name, System.currentTimeMillis())
         }
     }
 }
@@ -1292,7 +1330,7 @@ data class AndroidHomeUiState(
     val routeTesting: Boolean = false,
     val routeDiagnostics: RouteDiagnostics? = null,
     val screen: AndroidHomeScreenMode = AndroidHomeScreenMode.List,
-    val draft: AddProfileDraft = AddProfileDraft(),
+    val draft: EditProfileDraft? = null,
     val localPairingDraft: LocalPairingDraft = LocalPairingDraft(),
     val localPairingBusy: Boolean = false,
     val localPairingMessage: String? = null,
@@ -1321,7 +1359,10 @@ data class TerminalUiState(
     val connecting: Boolean = false,
     val connected: Boolean = false,
     val resizing: Boolean = false,
-    val output: String = "",
+    val frame: TerminalFrame = TerminalFrame(),
+    val clearEpoch: Long = 0L,
+    val connectionEpoch: Long = 0L,
+    val notice: String? = null,
     val input: String = "",
     val columns: String = "80",
     val rows: String = "24",
@@ -1333,10 +1374,6 @@ data class VisualUiState(
     val streaming: Boolean = false,
     val videoState: String? = null,
     val route: String? = null,
-    val video: String? = null,
-    val ice: String? = null,
-    val stats: String? = null,
-    val monitors: String? = null,
     val monitorOptions: List<MonitorInfo> = emptyList(),
     val selectedMonitorId: MonitorId? = null,
     val inputEnabled: Boolean = false,
@@ -1344,6 +1381,7 @@ data class VisualUiState(
     val dataChannelPayload: String? = null,
     val dataChannelSessionId: String? = null,
     val fullscreen: Boolean = false,
+    val precisePointer: Boolean = false,
     val qualityMode: dev.aegis.remote.core.model.QualityMode = dev.aegis.remote.core.model.QualityMode.Balanced,
     val qualityChanging: Boolean = false,
     val message: String? = null,
@@ -1390,7 +1428,11 @@ data class WolUiState(
     val packetSent: Boolean = false,
     val hostReachable: Boolean? = null,
     val message: String? = null,
-)
+    val saving: Boolean = false,
+    val error: Boolean = false,
+) {
+    val busy get() = sending || saving
+}
 
 data class RemoteInputUiState(
     val busy: Boolean = false,
@@ -1431,6 +1473,7 @@ data class RelayUiState(
     val turnUrls: List<String> = emptyList(),
     val turnCredentialRef: String? = null,
     val turnCredentialsExpiresAtEpochMillis: Long? = null,
+    val directResult: Int? = null,
     val message: String? = null,
 )
 
@@ -1442,7 +1485,7 @@ internal fun RelayUiState.approvedSessionIdFor(relayDeviceId: RelayDeviceId?): S
 enum class AndroidHomeScreenMode {
     List,
     Detail,
-    AddProfile,
+    EditProfile,
     LocalPairing,
     Terminal,
     Visual,
@@ -1475,7 +1518,7 @@ sealed interface AndroidHomeAction {
     ) : AndroidHomeAction
 
     data class UpdateDraft(
-        val draft: AddProfileDraft,
+        val draft: EditProfileDraft,
     ) : AndroidHomeAction
 
     data class UpdateLocalPairingDraft(
@@ -1681,6 +1724,8 @@ sealed interface AndroidHomeAction {
         val enabled: Boolean,
     ) : AndroidHomeAction
 
+    data object TogglePointerPrecision : AndroidHomeAction
+
     data class SetStreamingQuality(
         val mode: dev.aegis.remote.core.model.QualityMode,
     ) : AndroidHomeAction
@@ -1759,8 +1804,6 @@ sealed interface AndroidHomeAction {
 
     data object RequestTurnCredentials : AndroidHomeAction
 
-    data object ShowAddProfile : AndroidHomeAction
-
     data object EditSelectedProfile : AndroidHomeAction
 
     data object ShowLocalPairing : AndroidHomeAction
@@ -1774,8 +1817,8 @@ sealed interface AndroidHomeAction {
     data object CheckLocalPairingStatus : AndroidHomeAction
 }
 
-data class AddProfileDraft(
-    val editingProfileId: DeviceProfileId? = null,
+data class EditProfileDraft(
+    val editingProfileId: DeviceProfileId,
     val existingCredentialsRef: SshCredentialsRef? = null,
     val originalAuthMethod: AuthMethod? = null,
     val displayName: String = "",
@@ -1788,7 +1831,6 @@ data class AddProfileDraft(
     val hostKeyFingerprint: String = "",
     val macAddress: String = "",
     val wolBroadcastAddress: String = "255.255.255.255",
-    val remoteAccessEnabled: Boolean = false,
     val authMethod: AuthMethod = AuthMethod.Password,
     val sshPrivateKey: String = "",
     val sshPrivateKeyPassphrase: String = "",
@@ -1815,12 +1857,12 @@ data class LocalPairingDraft(
     val sshPublicKey: String = "",
 )
 
-internal fun AddProfileDraft.validationError(): String? =
+internal fun EditProfileDraft.validationError(): String? =
     basicValidationError()
         ?: credentialValidationError()
         ?: connectionValidationError()
 
-private fun AddProfileDraft.basicValidationError(): String? =
+private fun EditProfileDraft.basicValidationError(): String? =
     when {
         displayName.isBlank() -> "Display name is required"
         localHost.isBlank() -> "LAN host or IP is required"
@@ -1828,7 +1870,7 @@ private fun AddProfileDraft.basicValidationError(): String? =
         else -> null
     }
 
-private fun AddProfileDraft.credentialValidationError(): String? =
+private fun EditProfileDraft.credentialValidationError(): String? =
     when {
         authMethod == AuthMethod.Password && sshPassword.isBlank() && !canReuseExistingCredential() -> "SSH password is required"
         authMethod == AuthMethod.PrivateKey && sshPrivateKey.isBlank() && !canReuseExistingCredential() -> "SSH private key is required"
@@ -1836,7 +1878,7 @@ private fun AddProfileDraft.credentialValidationError(): String? =
         else -> null
     }
 
-private fun AddProfileDraft.connectionValidationError(): String? =
+private fun EditProfileDraft.connectionValidationError(): String? =
     when {
         hostKeyFingerprint.isBlank() -> {
             "SSH host key fingerprint is required"
@@ -1868,14 +1910,17 @@ internal fun LocalPairingDraft.validationError(): String? =
 internal fun RelayUiState.validationError(): String? =
     when {
         relayUrl.isBlank() -> "Relay URL is required"
-        !relayUrl.startsWith("http://") && !relayUrl.startsWith("https://") -> "Relay URL must start with http:// or https://"
+
+        !dev.aegis.remote.relayclient
+            .isAllowedRelayUrl(relayUrl.trim()) -> "Use HTTPS for a remote relay"
+
         phoneName.isBlank() -> "Phone name is required"
+
         else -> null
     }
 
-internal fun AddProfileDraft.canReuseExistingCredential(): Boolean =
-    editingProfileId != null &&
-        existingCredentialsRef != null &&
+internal fun EditProfileDraft.canReuseExistingCredential(): Boolean =
+    existingCredentialsRef != null &&
         originalAuthMethod == authMethod &&
         when (authMethod) {
             AuthMethod.Password -> sshPassword.isBlank()
@@ -1883,9 +1928,9 @@ internal fun AddProfileDraft.canReuseExistingCredential(): Boolean =
             AuthMethod.Agent -> false
         }
 
-internal fun DeviceProfile.toEditDraft(): AddProfileDraft {
+internal fun DeviceProfile.toEditDraft(): EditProfileDraft {
     val fingerprint = hostKeyFingerprint?.let { "${it.algorithm}:${it.value}" }.orEmpty()
-    return AddProfileDraft(
+    return EditProfileDraft(
         editingProfileId = id,
         existingCredentialsRef = credentialsRef,
         originalAuthMethod = authMethod,
@@ -1898,68 +1943,47 @@ internal fun DeviceProfile.toEditDraft(): AddProfileDraft {
         hostKeyFingerprint = fingerprint,
         macAddress = wakeOnLanConfig?.macAddress?.value.orEmpty(),
         wolBroadcastAddress = wakeOnLanConfig?.broadcastAddress ?: "255.255.255.255",
-        remoteAccessEnabled = remoteAccessEnabled,
         authMethod = authMethod,
     )
 }
 
-internal fun AddProfileDraft.toProfile(
+internal fun EditProfileDraft.toProfile(
     credentialsRef: SshCredentialsRef,
-    existingProfile: DeviceProfile? = null,
+    existingProfile: DeviceProfile,
 ): DeviceProfile {
-    val now = System.currentTimeMillis()
+    require(editingProfileId == existingProfile.id)
     val relayId = relayDeviceId.trim().takeIf { it.isNotBlank() }?.let(::RelayDeviceId)
     val wolConfig =
         macAddress.trim().takeIf { it.isNotBlank() }?.let { mac ->
-            WakeOnLanConfig(
-                macAddress = MacAddress(mac),
-                broadcastAddress = wolBroadcastAddress.ifBlank { "255.255.255.255" },
-            )
+            val broadcast = wolBroadcastAddress.ifBlank { "255.255.255.255" }
+            existingProfile.wakeOnLanConfig?.takeIf { it.macAddress.value == mac && it.broadcastAddress == broadcast }
+                ?: WakeOnLanConfig(macAddress = MacAddress(mac), broadcastAddress = broadcast)
         }
     val canonicalHostKeyFingerprint =
         requireNotNull(canonicalOpenSshSha256Fingerprint(hostKeyFingerprint)) {
             "SSH host key fingerprint must be an OpenSSH SHA256 fingerprint"
         }
-    return DeviceProfile(
-        id = editingProfileId ?: DeviceProfileId("profile-$now"),
-        displayName = displayName.trim(),
-        localHost = HostAddress(localHost.trim()),
-        vpnHost = vpnHost.trim().takeIf { it.isNotBlank() }?.let { host -> HostAddress(host, existingProfile?.vpnHost?.port) },
-        relayDeviceId = relayId,
-        sshPort = sshPort.toInt(),
-        username = username.trim(),
-        authMethod = authMethod,
-        credentialsRef = credentialsRef,
-        localProtocolTokenRef = existingProfile?.localProtocolTokenRef,
-        localAgentCertificateFingerprint = existingProfile?.localAgentCertificateFingerprint,
-        authorizedDeviceId = existingProfile?.authorizedDeviceId,
-        pairedHostIdentity = existingProfile?.pairedHostIdentity,
-        remoteSshPort = existingProfile?.remoteSshPort,
-        availableWakeOnLanConfigs = existingProfile?.availableWakeOnLanConfigs.orEmpty(),
-        hostKeyFingerprint = HostKeyFingerprint("SHA256", canonicalHostKeyFingerprint),
-        wakeOnLanConfig = wolConfig,
-        permissions =
-            existingProfile?.permissions?.copy(
-                wakeOnLan = wolConfig != null,
-                remoteAccess = remoteAccessEnabled,
-            ) ?: DevicePermissions(
-                terminal = true,
-                visual = true,
-                input = true,
-                sftp = true,
-                clipboard = true,
-                wakeOnLan = wolConfig != null,
-                remoteAccess = remoteAccessEnabled,
-            ),
-        remoteAccessEnabled = remoteAccessEnabled,
-        lastConnectedAtEpochMillis = existingProfile?.lastConnectedAtEpochMillis,
-        lastSuccessfulRoute = existingProfile?.lastSuccessfulRoute,
-        defaultMonitorId = existingProfile?.defaultMonitorId,
-        qualityPreference = existingProfile?.qualityPreference ?: dev.aegis.remote.core.model.QualityMode.Balanced,
-    ).let { saved -> saved.copy(advertisedEndpoints = saved.stableAdvertisedEndpoints()) }
+    val saved =
+        existingProfile.copy(
+            displayName = displayName.trim(),
+            localHost = existingProfile.localHost.copy(host = localHost.trim()),
+            vpnHost = vpnHost.trim().takeIf { it.isNotBlank() }?.let { host -> HostAddress(host, existingProfile.vpnHost?.port) },
+            relayDeviceId = relayId,
+            sshPort = sshPort.toInt(),
+            username = username.trim(),
+            authMethod = authMethod,
+            credentialsRef = credentialsRef,
+            hostKeyFingerprint = HostKeyFingerprint("SHA256", canonicalHostKeyFingerprint),
+            wakeOnLanConfig = wolConfig,
+        )
+    return if (saved.localHost == existingProfile.localHost && saved.vpnHost == existingProfile.vpnHost) {
+        saved
+    } else {
+        saved.copy(advertisedEndpoints = saved.stableAdvertisedEndpoints())
+    }
 }
 
-internal fun AddProfileDraft.sshCredentialSecret(): ByteArray =
+internal fun EditProfileDraft.sshCredentialSecret(): ByteArray =
     when (authMethod) {
         AuthMethod.Password -> {
             sshPassword.toByteArray(Charsets.UTF_8)
@@ -1992,8 +2016,6 @@ internal fun VisualSessionPlan.toVisualUiState(
         streaming = false,
         videoState = if (relaySendSucceeded) application.getString(R.string.status_preparing) else null,
         route = application.getString(route.type.labelRes()),
-        video = videoConfig.label(),
-        ice = ice.label(),
         selectedMonitorId = videoConfig.monitorId,
         qualityMode = videoConfig.qualityMode,
         inputEnabled = inputEnabled,
@@ -2048,21 +2070,12 @@ internal fun VisualUiState.withVideoState(
 internal fun VisualUiState.withProtocolMessage(message: ProtocolMessage): VisualUiState =
     when (message) {
         is ProtocolMessage.Stats -> {
-            // The legacy cross-peer ConnectionStats envelope has non-nullable
-            // fields and cannot distinguish "unavailable" from zero. Keep it
-            // for adaptive-quality compatibility, but present only Android's
-            // measured nullable RTC stats to the user.
             this
         }
 
+        // Adaptive quality consumes these outside UI state.
         is ProtocolMessage.Monitors -> {
-            copy(
-                monitorOptions = message.monitors,
-                monitors =
-                    message.monitors.joinToString { monitor ->
-                        "${monitor.name} ${monitor.width}x${monitor.height}${if (monitor.primary) " primary" else ""}"
-                    },
-            )
+            copy(monitorOptions = message.monitors)
         }
 
         is ProtocolMessage.Control -> {
@@ -2076,34 +2089,6 @@ internal fun VisualUiState.withProtocolMessage(message: ProtocolMessage): Visual
             this
         }
     }
-
-@Suppress("CyclomaticComplexMethod")
-internal fun VisualUiState.withNativeStats(stats: AndroidRtcLiveStats): VisualUiState =
-    copy(
-        stats =
-            buildList {
-                val ice =
-                    buildString {
-                        stats.routeType?.let { append("ICE ${it.name}") }
-                        if (stats.localCandidateType != null || stats.remoteCandidateType != null) {
-                            if (isNotEmpty()) append(' ')
-                            append("${stats.localCandidateType ?: "?"}->${stats.remoteCandidateType ?: "?"}")
-                        }
-                        stats.transportProtocol?.let { append("/$it") }
-                        stats.turnTransport?.let { append(" TURN-$it") }
-                    }
-                if (ice.isNotEmpty()) add(ice)
-                stats.rttMs?.let { add("RTT ${it}ms") }
-                stats.bitrateKbps?.let { add("${it}kbps") }
-                stats.packetLossPercent?.let { add("loss ${"%.2f".format(it)}%") }
-                stats.jitterMs?.let { add("jitter ${"%.2f".format(it)}ms") }
-                stats.framesDropped?.let { add("dropped $it") }
-                stats.freezeCount?.let { add("freezes $it") }
-                stats.decodeMs?.let { add("decode ${"%.2f".format(it)}ms") }
-                stats.fps?.let { add("${it}fps") }
-                stats.resolution?.let(::add)
-            }.joinToString(" | "),
-    )
 
 internal class AndroidVisualDataChannelClient(
     private val sessionId: SessionId,
@@ -2148,22 +2133,6 @@ internal class AndroidVisualDataChannelClient(
     }
 }
 
-internal fun VideoConfig.label(): String =
-    "${width}x$height @ ${fps}fps, ${bitrateKbps}kbps, quality=$qualityMode, " +
-        "monitor=${monitorId?.value ?: "default"}, route=$routeType"
-
-private fun StunTurnConfig.label(): String {
-    val parts =
-        buildList {
-            if (stunUrls.isNotEmpty()) add("STUN: ${stunUrls.joinToString()}")
-            turnConfig?.let { turn ->
-                val credential = turn.credentialRef ?: "inline credential"
-                add("TURN: ${turn.urls.joinToString()} | credential=$credential | expires=${turn.expiresAtEpochMillis ?: "not set"}")
-            }
-        }
-    return parts.ifEmpty { listOf("No ICE servers required for LAN/VPN route") }.joinToString("\n")
-}
-
 internal fun DeviceProfile.localProtocolAuthorizedDeviceId(): String? =
     authorizedDeviceId?.takeIf(String::isNotBlank)
         ?: id.value.removePrefix("paired-").takeIf { token ->
@@ -2187,11 +2156,31 @@ internal const val LOCAL_PAIRING_PORT = 48291
 internal const val LOCAL_PAIRING_LOG_TAG = "AegisPairing"
 private const val ANDROID_SESSION_CLEANUP_TIMEOUT_MILLIS = 5_000L
 private const val HOST_PRESENCE_TICK_MILLIS = 2_000L
+
+private fun DeviceProfile.canProbePresence(): Boolean =
+    !authorizedDeviceId.isNullOrBlank() &&
+        !localAgentCertificateFingerprint.isNullOrBlank() &&
+        !pairedHostIdentity?.fingerprint.isNullOrBlank()
+
+internal fun AndroidHomeUiState.shouldMonitorHosts(foreground: Boolean): Boolean {
+    val inUse = terminal.connected || terminal.connecting || sftp.connected || sftp.loading || sftp.transferBusy
+    val watch = foreground || inUse || visual.streaming || visual.prepared || visual.busy || wakeOnLan.busy
+    return watch && profiles.any { it.canProbePresence() }
+}
+
+internal fun AndroidHomeUiState.hasRecentHostCheck(
+    id: DeviceProfileId,
+    now: Long,
+): Boolean {
+    // Never use a stream's heartbeat as a substitute for checking permissions.
+    if (selectedProfileId == id || visual.streaming) return false
+    val seen = presenceOf(id).lastSeenEpochMillis ?: return false
+    return now - seen in 0L..750L
+}
+
 internal const val VISUAL_ICE_RESTART_GRACE_MILLIS = 12_000L
 internal const val RELAY_RECONNECT_APPROVAL_TIMEOUT_MILLIS = 30_000L
-private const val WOL_CONFIRMATION_ATTEMPTS = 6
-private const val WOL_CONFIRMATION_INTERVAL_MILLIS = 2_000L
-private const val WOL_CONNECT_TIMEOUT_MILLIS = 1_000
+private const val WOL_CONFIRMATION_TIMEOUT_MILLIS = 16_000L
 
 internal fun String.toRemoteTextInputEvents(): List<RemoteInputEvent> {
     if (isEmpty()) return emptyList()

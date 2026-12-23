@@ -1,27 +1,22 @@
 package dev.aegis.remote.desktop
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.LocalScrollbarStyle
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,8 +24,12 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -38,13 +37,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -54,7 +55,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,12 +75,13 @@ import java.awt.Toolkit
 import java.awt.TrayIcon
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
-import java.awt.event.WindowFocusListener
 import java.awt.image.BufferedImage
 import javax.swing.SwingUtilities
+import kotlin.math.roundToInt
 
-internal const val TRAY_MENU_WIDTH_DP = 288
+internal const val TRAY_MENU_WIDTH_DP = 304
 private const val TRAY_MENU_VERTICAL_PADDING_DP = 8
 
 internal fun trayMenuHeightDp(entries: List<TrayMenuEntry>): Int = entries.sumOf { it.height.value.toInt() } + TRAY_MENU_VERTICAL_PADDING_DP * 2
@@ -93,24 +98,26 @@ internal fun rememberAegisTrayIcon(
     onPrimaryClick: () -> Unit,
     onOpenMenu: (Point) -> Unit,
 ): Boolean {
-    var available by remember { mutableStateOf(false) }
+    val primaryClick by rememberUpdatedState(onPrimaryClick)
+    val openMenu by rememberUpdatedState(onOpenMenu)
     val trayIcon =
         remember(icon) {
-            TrayIcon(scaleTrayImage(icon), tooltip).apply { isImageAutoSize = true }
-        }
-    SideEffect { trayIcon.toolTip = tooltip }
+            runCatching { TrayIcon(scaleTrayImage(icon), tooltip).apply { isImageAutoSize = true } }.getOrNull()
+        } ?: return false
+    var available by remember(trayIcon) { mutableStateOf(false) }
+    SideEffect { if (trayIcon.toolTip != tooltip) trayIcon.toolTip = tooltip }
 
     DisposableEffect(trayIcon) {
         val listener =
             object : MouseAdapter() {
                 override fun mouseReleased(e: MouseEvent) {
                     if (SwingUtilities.isRightMouseButton(e) || e.isPopupTrigger) {
-                        onOpenMenu(currentPointerLocation(e))
+                        openMenu(currentPointerLocation(e))
                     }
                 }
 
                 override fun mouseClicked(e: MouseEvent) {
-                    if (SwingUtilities.isLeftMouseButton(e)) onPrimaryClick()
+                    if (SwingUtilities.isLeftMouseButton(e) && !e.isPopupTrigger) primaryClick()
                 }
             }
         trayIcon.addMouseListener(listener)
@@ -150,6 +157,19 @@ internal fun trayMenuPosition(
     )
 }
 
+internal fun trayMenuBounds(
+    anchor: Point,
+    contentHeightDp: Int,
+    zoomPercent: Int,
+    screen: Rectangle,
+): Rectangle {
+    val scale = clampZoomPercent(zoomPercent) / 100f
+    val width = (TRAY_MENU_WIDTH_DP * scale).roundToInt().coerceAtMost(screen.width)
+    val height = (contentHeightDp * scale).roundToInt().coerceAtMost(screen.height)
+    val position = trayMenuPosition(anchor, width, height, screen)
+    return Rectangle(position.x, position.y, width, height)
+}
+
 private fun usableScreenBounds(anchor: Point): Rectangle {
     val environment = GraphicsEnvironment.getLocalGraphicsEnvironment()
     val device =
@@ -179,15 +199,18 @@ internal fun TrayMenuWindow(
     zoomPercent: Int,
     onDismiss: () -> Unit,
 ) {
-    val scale = zoomPercent / 100f
-    val widthDp = (TRAY_MENU_WIDTH_DP * scale).toInt()
-    val heightDp = (trayMenuHeightDp(entries) * scale).toInt()
-    val position = remember(anchor, widthDp, heightDp) { trayMenuPosition(anchor, widthDp, heightDp, usableScreenBounds(anchor)) }
-    val windowState =
-        rememberWindowState(
-            position = WindowPosition.Absolute(position.x.dp, position.y.dp),
-            size = DpSize(widthDp.dp, heightDp.dp),
-        )
+    val height = trayMenuHeightDp(entries)
+    val bounds =
+        remember(anchor, height, zoomPercent) {
+            trayMenuBounds(anchor, height, zoomPercent, usableScreenBounds(anchor))
+        }
+    val position = WindowPosition.Absolute(bounds.x.dp, bounds.y.dp)
+    val size = DpSize(bounds.width.dp, bounds.height.dp)
+    val windowState = rememberWindowState(position = position, size = size)
+    LaunchedEffect(bounds) {
+        windowState.size = size
+        windowState.position = position
+    }
 
     Window(
         onCloseRequest = onDismiss,
@@ -197,54 +220,33 @@ internal fun TrayMenuWindow(
         transparent = true,
         resizable = false,
         alwaysOnTop = true,
+        onPreviewKeyEvent = { event ->
+            if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                onDismiss()
+                true
+            } else {
+                false
+            }
+        },
     ) {
-        var focusGained by remember { mutableStateOf(false) }
+        val dismiss by rememberUpdatedState(onDismiss)
         LaunchedEffect(Unit) {
             window.toFront()
             window.requestFocus()
         }
         DisposableEffect(window) {
             val listener =
-                object : WindowFocusListener {
-                    override fun windowGainedFocus(e: WindowEvent) {
-                        focusGained = true
-                    }
-
-                    override fun windowLostFocus(e: WindowEvent) {
-                        if (focusGained) onDismiss()
-                    }
+                object : WindowAdapter() {
+                    override fun windowLostFocus(e: WindowEvent) = dismiss()
                 }
             window.addWindowFocusListener(listener)
             onDispose { window.removeWindowFocusListener(listener) }
         }
 
-        val baseDensity = LocalDensity.current
         CompositionLocalProvider(
-            LocalDensity provides DesktopZoomPreferences.effectiveDensity(baseDensity, zoomPercent),
+            LocalDensity provides DesktopZoomPreferences.effectiveDensity(LocalDensity.current, zoomPercent),
         ) {
-            OnyxTheme {
-                val appear = remember { MutableTransitionState(false).apply { targetState = true } }
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .onPreviewKeyEvent { event ->
-                                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
-                                    onDismiss()
-                                    true
-                                } else {
-                                    false
-                                }
-                            },
-                ) {
-                    AnimatedVisibility(
-                        visibleState = appear,
-                        enter = fadeIn(tween(140)) + scaleIn(tween(160), initialScale = 0.96f),
-                    ) {
-                        TrayMenuSurface(entries, onDismiss)
-                    }
-                }
-            }
+            OnyxTheme { TrayMenuSurface(entries, onDismiss) }
         }
     }
 }
@@ -254,161 +256,144 @@ private fun TrayMenuSurface(
     entries: List<TrayMenuEntry>,
     onDismiss: () -> Unit,
 ) {
-    Column(
+    val shape = RoundedCornerShape(16.dp)
+    val scroll = rememberScrollState()
+    val focus = LocalFocusManager.current
+    LaunchedEffect(Unit) { focus.moveFocus(FocusDirection.Next) }
+    Box(
         modifier =
             Modifier
                 .fillMaxSize()
-                .clip(RoundedCornerShape(16.dp))
+                .clip(shape)
                 .background(Onyx.ContainerLow)
-                .border(1.dp, Onyx.OutlineVariant.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                .padding(vertical = TRAY_MENU_VERTICAL_PADDING_DP.dp),
+                .border(1.dp, Onyx.OutlineVariant, shape)
+                .padding(vertical = TRAY_MENU_VERTICAL_PADDING_DP.dp)
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (event.key) {
+                        Key.DirectionDown -> focus.moveFocus(FocusDirection.Next)
+                        Key.DirectionUp -> focus.moveFocus(FocusDirection.Previous)
+                        else -> false
+                    }
+                },
     ) {
-        entries.forEach { entry ->
-            when (entry) {
-                is TrayMenuEntry.Header -> {
-                    TrayHeader(entry)
-                }
+        Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
+            entries.forEach { entry ->
+                when (entry) {
+                    is TrayMenuEntry.Header -> {
+                        TrayHeader(entry)
+                    }
 
-                is TrayMenuEntry.Info -> {
-                    TrayInfo(entry)
-                }
+                    is TrayMenuEntry.Control -> {
+                        key(entry.label) { TrayControlRow(entry, onDismiss) }
+                    }
 
-                TrayMenuEntry.Divider -> {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(entry.height)
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                            .background(Onyx.OutlineVariant.copy(alpha = 0.45f)),
-                    )
-                }
-
-                is TrayMenuEntry.Toggle -> {
-                    TrayToggleRow(entry)
-                }
-
-                is TrayMenuEntry.Action -> {
-                    TrayActionRow(entry) {
-                        entry.onClick()
-                        if (!entry.keepOpen) onDismiss()
+                    TrayMenuEntry.Divider -> {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(entry.height)
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .background(Onyx.OutlineVariant.copy(alpha = 0.65f)),
+                        )
                     }
                 }
+            }
+        }
+        VerticalScrollbar(
+            adapter = rememberScrollbarAdapter(scroll),
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 2.dp),
+            style = LocalScrollbarStyle.current.copy(thickness = 5.dp, unhoverColor = Onyx.OutlineVariant, hoverColor = Onyx.Muted),
+        )
+    }
+}
+
+@Composable
+private fun TrayHeader(entry: TrayMenuEntry.Header) {
+    val status = if (entry.ready) Onyx.Primary else Onyx.Warning
+    Row(
+        modifier = Modifier.fillMaxWidth().height(entry.height).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AegisMark(active = entry.ready)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(entry.title, color = Onyx.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(Modifier.size(7.dp).background(status, CircleShape))
+                Text(entry.subtitle, color = status, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
 }
 
 @Composable
-private fun TrayHeader(entry: TrayMenuEntry.Header) {
-    Row(
-        modifier = Modifier.fillMaxWidth().height(entry.height).padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        StatusPulseDot(ready = entry.ready)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(entry.title, color = Onyx.OnSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(entry.subtitle, color = Onyx.Muted, fontSize = 12.sp)
-        }
-    }
-}
-
-@Composable
-private fun StatusPulseDot(ready: Boolean) {
-    val pulse = rememberInfiniteTransition()
-    val haloAlpha by pulse.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Restart),
-    )
-    val haloScale by pulse.animateFloat(
-        initialValue = 1f,
-        targetValue = 2.2f,
-        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Restart),
-    )
-    val color = if (ready) Onyx.Primary else Onyx.Warning
-    Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-        if (ready) {
-            Box(
-                Modifier
-                    .size((8 * haloScale).dp)
-                    .alpha(haloAlpha)
-                    .background(color, CircleShape),
-            )
-        }
-        Box(Modifier.size(8.dp).background(color, CircleShape))
-    }
-}
-
-@Composable
-private fun TrayInfo(entry: TrayMenuEntry.Info) {
-    Box(Modifier.fillMaxWidth().height(entry.height).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
-        Text(
-            entry.text,
-            color = if (entry.accent) Onyx.Warning else Onyx.OnSurfaceVariant,
-            fontSize = 12.sp,
-            fontWeight = if (entry.accent) FontWeight.Medium else FontWeight.Normal,
-        )
-    }
-}
-
-@Composable
-private fun TrayActionRow(
-    entry: TrayMenuEntry.Action,
-    onActivate: () -> Unit,
+private fun TrayControlRow(
+    entry: TrayMenuEntry.Control,
+    onDismiss: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val background by animateColorAsState(
-        if (hovered) {
-            if (entry.destructive) Onyx.ErrorContainer.copy(alpha = 0.55f) else Onyx.ContainerHigh
-        } else {
-            Color.Transparent
-        },
-        tween(120),
-    )
-    val labelColor = if (entry.destructive) Onyx.Error else Onyx.OnSurface
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .height(entry.height)
-                .padding(horizontal = 8.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(background)
-                .hoverable(interaction)
-                .pointerHoverIcon(PointerIcon.Hand)
-                .clickable(onClick = onActivate)
-                .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(entry.label, color = labelColor, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        entry.trailing?.let { Text(it, color = Onyx.Muted, fontSize = 11.sp) }
-    }
-}
+    val focused by interaction.collectIsFocusedAsState()
+    val destructive = entry is TrayMenuEntry.Action && entry.destructive
+    val highlight = if (destructive) Onyx.ErrorContainer.copy(alpha = 0.55f) else Onyx.ContainerHigh
+    val background by animateColorAsState(if (hovered || focused) highlight else Color.Transparent, tween(120))
+    val shape = RoundedCornerShape(10.dp)
+    val control =
+        when (entry) {
+            is TrayMenuEntry.Action -> {
+                Modifier.clickable(interaction, LocalIndication.current, role = Role.Button) {
+                    entry.onClick()
+                    onDismiss()
+                }
+            }
 
-@Composable
-private fun TrayToggleRow(entry: TrayMenuEntry.Toggle) {
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val background by animateColorAsState(if (hovered) Onyx.ContainerHigh else Color.Transparent, tween(120))
+            is TrayMenuEntry.Toggle -> {
+                Modifier.toggleable(entry.checked, interaction, LocalIndication.current, role = Role.Switch, onValueChange = entry.onToggle)
+            }
+        }
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
                 .height(entry.height)
                 .padding(horizontal = 8.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(shape)
                 .background(background)
-                .hoverable(interaction)
+                .border(1.dp, if (focused) Onyx.Primary else Color.Transparent, shape)
                 .pointerHoverIcon(PointerIcon.Hand)
-                .clickable { entry.onToggle(!entry.checked) }
+                .then(control)
                 .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(entry.label, color = Onyx.OnSurface, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        Spacer(Modifier.width(12.dp))
-        MiniSwitch(entry.checked)
+        Text(
+            entry.label,
+            color = if (destructive) Onyx.Error else Onyx.OnSurface,
+            fontSize = 13.sp,
+            lineHeight = 17.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        when (entry) {
+            is TrayMenuEntry.Action -> {
+                entry.trailing?.let {
+                    Text(
+                        it,
+                        color = Onyx.Primary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.background(Onyx.PrimaryContainer.copy(alpha = 0.3f), CircleShape).padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+
+            is TrayMenuEntry.Toggle -> {
+                MiniSwitch(entry.checked)
+            }
+        }
     }
 }
 
@@ -421,8 +406,8 @@ private fun MiniSwitch(checked: Boolean) {
         Modifier
             .width(30.dp)
             .height(18.dp)
-            .background(track, RoundedCornerShape(999.dp))
-            .border(1.dp, Onyx.OutlineVariant.copy(alpha = 0.6f), RoundedCornerShape(999.dp)),
+            .background(track, CircleShape)
+            .border(1.dp, Onyx.OutlineVariant.copy(alpha = 0.6f), CircleShape),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(

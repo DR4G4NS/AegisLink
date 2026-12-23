@@ -55,6 +55,7 @@ import org.webrtc.SessionDescription
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
+import kotlin.coroutines.resume
 
 /**
  * Native Android WebRTC viewer behind the shared [RemoteVideoSession] port.
@@ -190,17 +191,18 @@ class AndroidWebRtcViewerSession(
 
     override suspend fun selectMonitor(monitorId: String) {
         val selectedMonitor = MonitorId(monitorId)
-        currentConfig = currentConfig?.copy(monitorId = selectedMonitor)
-        sendProtocolMessageIfAvailable(
+        // The coordinator persists this selection on success. Fail if the control channel is down.
+        sendProtocolMessage(
             ProtocolMessage.Control(sessionId, ControlCommand.SelectMonitor(selectedMonitor)),
         )
+        currentConfig = currentConfig?.copy(monitorId = selectedMonitor)
     }
 
     override suspend fun setQuality(config: VideoConfig) {
+        withContext(Dispatchers.IO) {
+            sendProtocolMessage(ProtocolMessage.Control(sessionId, ControlCommand.SetQuality(config)))
+        }
         currentConfig = config
-        sendProtocolMessageIfAvailable(
-            ProtocolMessage.Control(sessionId, ControlCommand.SetQuality(config)),
-        )
     }
 
     suspend fun restartIce(reason: String = "network-change") {
@@ -237,10 +239,6 @@ class AndroidWebRtcViewerSession(
             protocolChannelFor(message)
                 ?: error("WebRTC DataChannel is not open for session ${sessionId.value}")
         channel.send(message)
-    }
-
-    private suspend fun sendProtocolMessageIfAvailable(message: ProtocolMessage) {
-        protocolChannelFor(message)?.send(message)
     }
 
     private fun protocolChannelFor(message: ProtocolMessage): ProtocolMessageChannel? =
@@ -428,6 +426,7 @@ class AndroidWebRtcViewerSession(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
+                    transport.close()
                     stateEvents.emit(
                         VideoSessionState.Failed(
                             "${AegisFailureCodes.SESSION_PROTOCOL_PROCESSING_FAILED}: " +
@@ -651,7 +650,7 @@ private suspend fun PeerConnection.awaitStats(): RTCStatsReport =
     suspendCancellableCoroutine { continuation ->
         getStats { report ->
             if (continuation.isActive) {
-                continuation.resume(report) {}
+                continuation.resume(report)
             }
         }
     }
@@ -688,7 +687,7 @@ private suspend fun PeerConnection.createSdp(type: SessionDescription.Type): Ses
     suspendCancellableCoroutine { continuation ->
         val observer =
             object : SdpObserver {
-                override fun onCreateSuccess(description: SessionDescription) = continuation.resume(description) {}
+                override fun onCreateSuccess(description: SessionDescription) = continuation.resume(description)
 
                 override fun onCreateFailure(error: String) = continuation.resumeWith(Result.failure(IllegalStateException(error)))
 
@@ -717,7 +716,7 @@ private suspend fun suspendSet(action: (SdpObserver) -> Unit) {
             object : SdpObserver {
                 override fun onCreateSuccess(description: SessionDescription) = Unit
 
-                override fun onSetSuccess() = continuation.resume(Unit) {}
+                override fun onSetSuccess() = continuation.resume(Unit)
 
                 override fun onCreateFailure(error: String) = Unit
 

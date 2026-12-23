@@ -74,9 +74,10 @@ Use a clean Windows 10/11 x64 machine and a real Android device:
 1. Verify signed Setup/APK, install, and confirm only expected elevation.
 2. Confirm isolated `AegisOpenSSH` on 48222, firewall scope, ACLs, and real
    host-key pin.
-3. Scan QR v3; test happy path, expiry, reuse, tamper, and wrong target.
-4. Approve Android and verify the complete profile without manual connection
-   secrets.
+3. Confirm that adding a computer opens the scanner and the desktop shows
+   only the QR for pairing. Test expiry, reuse, tampering and wrong target.
+4. Scan a fresh QR, approve Android on the PC and confirm the complete
+   profile is saved. Check that previously saved computers are still editable.
 5. Verify first frame and real stats; switch native monitor IDs and verify
    pointer geometry on mixed/negative-origin layouts.
 6. Test absolute/relative pointer, buttons, wheel, key press/release, modifiers,

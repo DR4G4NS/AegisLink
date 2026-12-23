@@ -42,6 +42,7 @@ import dev.aegis.remote.core.clipboard.ClipboardSyncDecision
 import dev.aegis.remote.core.input.KeyCode
 import dev.aegis.remote.core.input.MouseButtonType
 import dev.aegis.remote.core.input.RemoteInputEvent
+import dev.aegis.remote.core.input.RemoteInputLimits
 import dev.aegis.remote.core.model.AegisFailureCodes
 import dev.aegis.remote.core.model.AuthMethod
 import dev.aegis.remote.core.model.ClipboardPayload
@@ -113,6 +114,7 @@ import dev.aegis.remote.relayclient.RelayIdentityLifecycleCoordinator
 import dev.aegis.remote.relayclient.RelayIdentityRotationPendingException
 import dev.aegis.remote.relayclient.openE2eeProtocolMessageChannel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -185,6 +187,7 @@ internal class RemoteSessionCoordinator(
     private val onProfileConnected = dependencies.onProfileConnected
     private val onSessionIdle = dependencies.onSessionIdle
     private val visualContext = RemoteVisualSessionContext()
+    private val visualInput = VisualInputSender(scope, visualContext.inputMutex)
 
     private val visualConnectionCoordinator: RemoteVisualConnectionCoordinator by lazy {
         RemoteVisualConnectionCoordinator(
@@ -211,8 +214,10 @@ internal class RemoteSessionCoordinator(
         events: List<RemoteInputEvent>,
     ): Result<Unit> =
         runCatching {
+            val session = visualContext.session ?: error("Native WebRTC DataChannel is not active.")
+            visualInput.endMotion()
             visualContext.inputMutex.withLock {
-                val session = visualContext.session ?: error("Native WebRTC DataChannel is not active.")
+                check(session === visualContext.session && sessionId == visualContext.sessionId) { "WebRTC session changed." }
                 events.forEach { event -> session.sendProtocolMessage(ProtocolMessage.Input(sessionId, event)) }
             }
         }.rethrowCancellation()
@@ -221,8 +226,10 @@ internal class RemoteSessionCoordinator(
         message: ProtocolMessage,
     ): Result<Unit> =
         runCatching {
+            val session = visualContext.session ?: error("Native WebRTC DataChannel is not active.")
+            visualInput.endMotion()
             visualContext.inputMutex.withLock {
-                val session = visualContext.session ?: error("Native WebRTC DataChannel is not active.")
+                check(session === visualContext.session && message.sessionId == visualContext.sessionId) { "WebRTC session changed." }
                 session.sendProtocolMessage(message)
             }
         }.rethrowCancellation()
@@ -266,6 +273,7 @@ internal class RemoteSessionCoordinator(
     }
 
     fun resetTrackpadGesture() {
+        visualInput.endMotion()
         trackpadGestureMapper.reset()
     }
 
@@ -274,6 +282,7 @@ internal class RemoteSessionCoordinator(
     }
 
     suspend fun shutdown() {
+        visualInput.invalidate()
         val session = visualContext.session.also { visualContext.session = null }
         val sessionId = visualContext.sessionId
         visualContext.adaptiveQualityController = null
@@ -660,6 +669,7 @@ internal class RemoteSessionCoordinator(
     ): Job {
         val session = visualContext.session
         val sessionId = visualContext.sessionId
+        visualInput.invalidate()
         visualContext.session = null
         trackpadGestureMapper.reset()
         onSessionIdle()
@@ -807,15 +817,19 @@ internal class RemoteSessionCoordinator(
             reportVisualInputUnavailable("Start the visual session before sending input.")
             return
         }
-        scope.launch {
-            runCatching {
-                visualContext.inputMutex.withLock {
-                    events.forEach { event -> session.sendProtocolMessage(ProtocolMessage.Input(sessionId, event)) }
-                }
-            }.rethrowCancellation().onFailure { error ->
+        visualInput.submit(
+            owner = session,
+            events = events,
+            isCurrent = {
+                val latest = state.value
+                session === visualContext.session && sessionId == visualContext.sessionId &&
+                    latest.selectedProfileId == profile.id && latest.profiles.any { it.id == profile.id && it.permissions.input }
+            },
+            send = { event -> session.sendProtocolMessage(ProtocolMessage.Input(sessionId, event)) },
+            onFailure = { error ->
                 reportVisualInputUnavailable(error.message ?: "The WebRTC control channel is not ready.")
-            }
-        }
+            },
+        )
     }
 
     fun selectVisualMonitor(monitorId: MonitorId) {
@@ -870,5 +884,70 @@ internal class RemoteSessionCoordinator(
 
     private fun reportVisualInputUnavailable(message: String) {
         updateState { current -> current.copy(visual = current.visual.copy(message = message)) }
+    }
+}
+
+/** Submitted on the UI scope. The existing FIFO mutex also orders clicks, native input and teardown. */
+internal class VisualInputSender(
+    private val scope: CoroutineScope,
+    private val mutex: Mutex,
+    private val worker: CoroutineDispatcher = Dispatchers.Default,
+) {
+    @Volatile
+    private var session: Any? = null
+    private var pending: Motion? = null
+
+    fun invalidate() {
+        session = null
+        endMotion()
+    }
+
+    fun endMotion() {
+        pending = null
+    }
+
+    fun submit(
+        owner: Any,
+        events: List<RemoteInputEvent>,
+        isCurrent: () -> Boolean,
+        send: suspend (RemoteInputEvent) -> Unit,
+        onFailure: (Throwable) -> Unit,
+    ) {
+        // Combine only adjacent samples waiting for a busy sender. Never delay the first move.
+        val move = events.singleOrNull() as? RemoteInputEvent.MouseMoveRelative
+        if (session === owner && move != null && pending?.add(move) == true) return
+        session = owner
+        val motion = move?.let(::Motion)
+        pending = motion
+        scope.launch {
+            runCatching {
+                mutex.withLock {
+                    if (pending === motion) endMotion()
+                    if (session !== owner || !isCurrent()) return@withLock
+                    withContext(worker) {
+                        if (session !== owner) return@withContext
+                        if (motion != null) send(motion.value) else events.forEach { send(it) }
+                    }
+                }
+            }.rethrowCancellation().onFailure { error ->
+                if (session === owner && isCurrent()) onFailure(error)
+            }
+        }
+    }
+
+    private class Motion(
+        var value: RemoteInputEvent.MouseMoveRelative,
+    ) {
+        fun add(next: RemoteInputEvent.MouseMoveRelative): Boolean {
+            val x = value.deltaX.toLong() + next.deltaX
+            val y = value.deltaY.toLong() + next.deltaY
+            if (x !in allowed || y !in allowed) return false
+            value = RemoteInputEvent.MouseMoveRelative(x.toInt(), y.toInt())
+            return true
+        }
+
+        private companion object {
+            val allowed = RemoteInputLimits().maxRelativeDelta.toLong().let { -it..it }
+        }
     }
 }

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_check_ready">Acceso comprobado en %1$d ms.</string>
+    <string name="ssh_check_running">Comprobando el acceso…</string>
+    <string name="ssh_check_retry">%1$s Toca para reintentar.</string>
+    <string name="ssh_check_changed">La clave SSH del PC ha cambiado. Verifica su identidad antes de volver a vincularlo.</string>
+    <string name="ssh_check_auth">El PC rechazó la clave del teléfono. Revisa el acceso SSH de este dispositivo en el PC.</string>
+    <string name="ssh_check_route">El servicio SSH no responde. Comprueba la red y que Aegis siga abierto en el PC.</string>
+    <string name="ssh_check_negotiation">No se pudo iniciar la sesión SSH segura. Revisa OpenSSH en el PC.</string>
+    <string name="ssh_check_timeout">Se agotó el tiempo de espera de SSH. Revisa la conexión del PC.</string>
+    <string name="ssh_check_shell">La terminal no respondió a la prueba. Revisa la consola del PC.</string>
+    <string name="ssh_check_files">No se pudo abrir la carpeta inicial. Revisa SFTP y sus permisos en el PC.</string>
+    <string name="ssh_check_unavailable">Comprueba que Aegis siga abierto y que el PC permita este acceso.</string>
+</resources>

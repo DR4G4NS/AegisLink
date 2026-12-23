@@ -1,7 +1,6 @@
 package dev.aegis.remote.desktop.agent
 
 import dev.aegis.remote.core.model.DeviceAuthorization
-import dev.aegis.remote.core.model.DevicePublicIdentity
 import dev.aegis.remote.core.model.RelayConfig
 import dev.aegis.remote.core.model.RelayDeviceId
 import dev.aegis.remote.core.monitor.MonitorProvider
@@ -165,11 +164,11 @@ class DesktopAgent(
                 pairingServer = pairingServer,
                 trustStore = trustStore,
                 openSshProvisioner = openSshProvisioner,
-                pairingServerIdentityProvider = ::pairingServerIdentity,
-                pairingHostProvider = { pairingHostFromState() },
+                pairingServerIdentityProvider = { currentPairingSession?.hostIdentity },
+                pairingHostProvider = { currentPairingSession?.host ?: "127.0.0.1" },
                 clock = clock,
                 encodeQrPayload = { session -> session.toQrPayloadJson(pairingJson) },
-                onHostIdentityChanged = { identity -> currentPairingHostIdentity = identity },
+                onSessionChanged = { session -> currentPairingSession = session },
                 refreshAuthorizedDevices = { eventCode, message, level, context, error ->
                     trustCoordinator.refreshAuthorizedDevices(eventCode, message, level, context, error)
                 },
@@ -177,6 +176,8 @@ class DesktopAgent(
             ),
         )
     }
+
+    @Volatile
     private var activeRelayConnector: DesktopRelayConnector? = dependencies.relayConnector
     private var relayConfigOwnedBySettings: Boolean = false
     private val relayProtocolBridges = ConcurrentHashMap<String, DesktopProtocolChannelBridge>()
@@ -229,6 +230,7 @@ class DesktopAgent(
                 setRelayConfigOwnedBySettings = { owned -> relayConfigOwnedBySettings = owned },
                 remoteAccessEnabled = { desiredRemoteAccessEnabled },
                 setRemoteAccessEnabled = { enabled -> desiredRemoteAccessEnabled = enabled },
+                settingsRepository = settingsRepository,
                 relayConfigRepository = relayConfigRepository,
                 relayConnectorFactory = relayConnectorFactory,
                 relaySessionCoordinator = relaySessionCoordinator,
@@ -277,9 +279,6 @@ class DesktopAgent(
     }
 
     @Volatile
-    private var currentPairingHostIdentity: DevicePublicIdentity? = null
-
-    @Volatile
     private var currentPairingSession: LocalPairingSession? = null
 
     private val lanAnnouncer =
@@ -287,6 +286,7 @@ class DesktopAgent(
             payload = { currentPairingSession?.toLanAnnouncePayload() },
         )
 
+    @Volatile
     private var desiredRemoteAccessEnabled: Boolean = dependencies.relayConnector?.remoteAccessEnabled == true
     private val pairingJson =
         Json {
@@ -342,13 +342,13 @@ class DesktopAgent(
                     pairingServer.stop()
                     return@runCatching
                 }
-                currentPairingHostIdentity = pairingSession.hostIdentity
                 currentPairingSession = pairingSession
-                val startupSettings = settingsCoordinator.loadStartupSettings(pairingSession.url)
+                val startupSettings = settingsCoordinator.loadStartupSettings(pairingSession.url, activeRelayConnector != null)
                 check(lifecycleActive(generation)) { "Desktop agent startup was cancelled" }
                 val storedRelayConfig = startupSettings.storedRelayConfig
                 if (activeRelayConnector == null && storedRelayConfig != null) {
-                    activeRelayConnector = relayConnectorFactory(storedRelayConfig)
+                    // Optional relay initialization must not take down a running local pairing server.
+                    activeRelayConnector = runCatching { relayConnectorFactory(storedRelayConfig) }.getOrNull()
                     desiredRemoteAccessEnabled = storedRelayConfig.enabled
                     relayConfigOwnedBySettings = true
                 }
@@ -365,12 +365,11 @@ class DesktopAgent(
                 }
                 pairingCoordinator.schedule(pairingSession.expiresAtEpochMillis)
                 runCatching { lanAnnouncer.start() }
-                relayOperationsCoordinator.registerIfConfigured()
+                if (activeRelayConnector != null) relayOperationsCoordinator.registerIfConfigured()
             }.onFailure { error ->
                 if (error is CancellationException) throw error
                 if (!lifecycleActive(generation)) return@onFailure
                 runCatching { pairingServer.stop() }
-                currentPairingHostIdentity = null
                 currentPairingSession = null
                 runCatching { lanAnnouncer.stop() }
                 _state.update {
@@ -417,7 +416,6 @@ class DesktopAgent(
             withTimeoutOrNull(DESKTOP_SHUTDOWN_TIMEOUT_MILLIS) { runCatching { openSshProvisioner?.shutdown() } }
         }
         pairingCoordinator.stop()
-        currentPairingHostIdentity = null
         currentPairingSession = null
         runCatching { lanAnnouncer.stop() }
         pairingServer.stop()
@@ -455,6 +453,7 @@ class DesktopAgent(
                 .copy(
                     pairingServerRunning = false,
                     pairingUrl = null,
+                    tailscaleHost = null,
                     pairingCode = null,
                     agentFingerprint = null,
                     pairingQrPayload = null,
@@ -463,6 +462,8 @@ class DesktopAgent(
                     relayConnected = false,
                     remoteAccessEnabled = false,
                     pendingPairingRequests = emptyList(),
+                    approvingPairingIds = emptySet(),
+                    pairingApprovalError = null,
                     pendingRelaySessions = emptyList(),
                 ).withLog(clock(), "info", "Local pairing server stopped")
         }
@@ -513,6 +514,10 @@ class DesktopAgent(
 
     fun setRemoteAccessEnabled(enabled: Boolean) = relayOperationsCoordinator.setRemoteAccessEnabled(enabled)
 
+    fun setRelayPaused(paused: Boolean) = relayOperationsCoordinator.setRelayPaused(paused)
+
+    fun retryRelayConnection() = relayOperationsCoordinator.retryRelayConnection()
+
     fun configureRelay(
         relayUrl: String,
         relayDeviceId: String,
@@ -539,7 +544,7 @@ class DesktopAgent(
             }
             _state.update {
                 it
-                    .copy(pendingPairingRequests = it.pendingPairingRequests + request)
+                    .copy(pendingPairingRequests = it.pendingPairingRequests + request, pairingApprovalError = null)
                     .withLog(
                         now = clock(),
                         level = "info",
@@ -574,7 +579,7 @@ class DesktopAgent(
                 ) {
                     it
                         .pendingPairingRequests
-                        .firstOrNull { request -> request.requestId == sanitized.requestId }
+                        .firstOrNull { request -> request.requestId == sanitized.requestId && request.requestId !in it.approvingPairingIds }
                         ?.let { request ->
                             it
                                 .copy(
@@ -631,8 +636,6 @@ class DesktopAgent(
             label = label,
             turnCredentialResolver = turnCredentialResolver,
         )
-
-    private fun pairingServerIdentity(): DevicePublicIdentity? = currentPairingHostIdentity
 }
 
 internal fun DesktopRelaySessionRequest.displayLabel(): String {
@@ -700,12 +703,6 @@ internal fun desktopDisplayName(): String =
         ?: System.getenv("HOSTNAME")
         ?: "Desktop PC"
 
-private fun DesktopAgent.pairingHostFromState(): String =
-    state.value.pairingUrl
-        ?.let { url -> runCatching { URI(url).host }.getOrNull() }
-        ?.ifBlank { null }
-        ?: "127.0.0.1"
-
 internal data class RelayValidationFailure(
     val reason: RelayValidationReason,
     val fallbackMessage: String,
@@ -721,16 +718,19 @@ internal fun validateRelayConfiguration(
     val uri =
         runCatching { URI(relayUrl) }.getOrNull()
             ?: return RelayValidationFailure(RelayValidationReason.InvalidUrl, "La URL del relay no es válida")
-    if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) {
-        return RelayValidationFailure(
-            RelayValidationReason.CompleteHttpUrlRequired,
-            "Usa una URL completa que empiece con http:// o https://",
-        )
-    }
     if (uri.userInfo != null || uri.fragment != null) {
         return RelayValidationFailure(
             RelayValidationReason.CredentialsOrFragmentNotAllowed,
             "La URL no debe contener credenciales ni fragmentos",
+        )
+    }
+    if (uri.host.isNullOrBlank() ||
+        !dev.aegis.remote.relayclient
+            .isAllowedRelayUrl(relayUrl)
+    ) {
+        return RelayValidationFailure(
+            RelayValidationReason.CompleteHttpUrlRequired,
+            "Usa HTTPS. Solo se permite HTTP en este equipo.",
         )
     }
     if (relayDeviceId.isNotBlank() && !relayDeviceId.matches(Regex("[A-Za-z0-9._:-]{1,128}"))) {

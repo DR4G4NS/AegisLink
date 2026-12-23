@@ -580,7 +580,7 @@ class AndroidCryptoCapabilityProbe(
                 Build.VERSION.SDK_INT.toString(),
                 Build.VERSION.SECURITY_PATCH.orEmpty(),
                 Build.SUPPORTED_ABIS.joinToString(","),
-                appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE).toString(),
+                hasStrongBox().toString(),
                 providers,
             ).joinToString(separator = "\u0000")
         return Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -588,14 +588,15 @@ class AndroidCryptoCapabilityProbe(
         )
     }
 
+    private fun hasStrongBox(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+
     private fun probeIdentity(algorithm: IdentitySignatureAlgorithm): IdentityCapability {
         val alias = "aegis_crypto_probe_${algorithm.wireId.lowercase()}_${UUID.randomUUID()}"
         val keyStore = androidKeyStore()
         try {
-            val strongBoxAvailable =
-                Build.VERSION.SDK_INT >= 28 &&
-                    appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
-            if (strongBoxAvailable) {
+            if (hasStrongBox()) {
                 runCatching { return verifyIdentityPair(alias, algorithm, requestStrongBox = true) }
                 runCatching { keyStore.deleteEntry(alias) }
             }

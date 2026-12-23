@@ -1,8 +1,10 @@
 package dev.aegis.remote.android.home
 
 import android.content.ContentResolver
+import android.content.res.Resources
 import android.net.Uri
 import android.provider.OpenableColumns
+import dev.aegis.remote.android.R
 import dev.aegis.remote.core.model.FileEntry
 import dev.aegis.remote.core.sftp.SftpSession
 import dev.aegis.remote.core.sftp.SftpTransferCancellation
@@ -16,6 +18,7 @@ import kotlinx.coroutines.launch
 
 /** Owns SFTP transfer jobs and the cancellation boundary for one session. */
 internal class SftpTransferCoordinator(
+    private val strings: () -> Resources,
     private val state: kotlinx.coroutines.flow.StateFlow<AndroidHomeUiState>,
     private val scope: kotlinx.coroutines.CoroutineScope,
     private val contentResolver: ContentResolver,
@@ -34,15 +37,15 @@ internal class SftpTransferCoordinator(
         val sftp = state.value.sftp
         val localPath = sftp.transferLocalPath.trim()
         if (localPath.isBlank()) {
-            updateState { it.copy(sftp = it.sftp.copy(message = "Enter both local and remote paths before uploading.")) }
+            updateState { it.copy(sftp = it.sftp.copy(message = strings().getString(R.string.status_sftp_upload_paths))) }
             return
         }
         val remotePath =
             normalizePath(
                 sftp.transferRemotePath,
-                "Enter both local and remote paths before uploading.",
+                strings().getString(R.string.status_sftp_upload_paths),
             ) ?: return
-        startTransfer("Uploading $localPath to $remotePath") { session.upload(localPath, remotePath) }
+        startTransfer(strings().getString(R.string.status_sftp_upload_to, localPath, remotePath)) { session.upload(localPath, remotePath) }
     }
 
     fun uploadPickedDocument(uri: String) = uploadPickedDocuments(listOf(uri))
@@ -72,9 +75,9 @@ internal class SftpTransferCoordinator(
                         transferRemotePath = uploads.first().remotePath,
                         message =
                             if (uploads.size == 1) {
-                                "Uploading ${uploads.first().remotePath}"
+                                strings().getString(R.string.status_sftp_uploading, uploads.first().remotePath)
                             } else {
-                                "Uploading 1 of ${uploads.size} files..."
+                                strings().getString(R.string.status_sftp_upload_start, uploads.size)
                             },
                     ),
             )
@@ -86,9 +89,9 @@ internal class SftpTransferCoordinator(
                         uploads.forEachIndexed { index, upload ->
                             val startedMessage =
                                 if (uploads.size == 1) {
-                                    "Uploading ${upload.remotePath}"
+                                    strings().getString(R.string.status_sftp_uploading, upload.remotePath)
                                 } else {
-                                    "Uploading ${index + 1} of ${uploads.size}: ${upload.displayName}"
+                                    strings().getString(R.string.status_sftp_upload_item, index + 1, uploads.size, upload.displayName)
                                 }
                             updateState {
                                 it.copy(
@@ -112,6 +115,10 @@ internal class SftpTransferCoordinator(
                         if (isCurrentListing(session, currentConnectionGeneration, currentNavigationGeneration, path)) {
                             val refresh = runCatching { session.list(path) }
                             if (isCurrentListing(session, currentConnectionGeneration, currentNavigationGeneration, path)) {
+                                val message =
+                                    refresh.exceptionOrNull()?.let { error ->
+                                        strings().getString(R.string.status_sftp_transfer_refresh, error.message)
+                                    } ?: strings().getQuantityString(R.plurals.status_sftp_uploaded, uploads.size, uploads.size)
                                 updateState {
                                     it.copy(
                                         sftp =
@@ -119,14 +126,7 @@ internal class SftpTransferCoordinator(
                                                 transferBusy = false,
                                                 entries = refresh.getOrNull() ?: it.sftp.entries,
                                                 selectedEntry = null,
-                                                message =
-                                                    refresh.exceptionOrNull()?.let { error ->
-                                                        "Transfer complete, but the folder could not refresh: ${error.message}"
-                                                    } ?: if (uploads.size == 1) {
-                                                        "Transfer complete."
-                                                    } else {
-                                                        "Uploaded ${uploads.size} files."
-                                                    },
+                                                message = message,
                                             ),
                                     )
                                 }
@@ -135,7 +135,8 @@ internal class SftpTransferCoordinator(
                     }.onFailure { error ->
                         if (error is CancellationException) throw error
                         if (isCurrentListing(session, currentConnectionGeneration, currentNavigationGeneration, path)) {
-                            updateState { it.copy(sftp = it.sftp.copy(transferBusy = false, message = error.message ?: "Transfer failed")) }
+                            val message = error.message ?: strings().getString(R.string.status_sftp_transfer_failed)
+                            updateState { it.copy(sftp = it.sftp.copy(transferBusy = false, message = message)) }
                         }
                     }
                 } finally {
@@ -148,7 +149,7 @@ internal class SftpTransferCoordinator(
         val parsedUri =
             runCatching { Uri.parse(uri) }
                 .onFailure { error ->
-                    updateState { it.copy(sftp = it.sftp.copy(message = error.message ?: "The selected document is invalid.")) }
+                    updateState { it.copy(sftp = it.sftp.copy(message = error.message ?: strings().getString(R.string.status_sftp_invalid_doc))) }
                 }.getOrNull() ?: return null
         val displayName =
             runCatching {
@@ -172,7 +173,7 @@ internal class SftpTransferCoordinator(
             childPath(
                 state.value.sftp.path,
                 safeName,
-                "The selected document has no usable name.",
+                strings().getString(R.string.status_sftp_no_name),
             ) ?: return null
         return PickedSftpUpload(parsedUri.toString(), remotePath, safeName)
     }
@@ -188,15 +189,15 @@ internal class SftpTransferCoordinator(
         val sftp = state.value.sftp
         val localPath = sftp.transferLocalPath.trim()
         if (localPath.isBlank()) {
-            updateState { it.copy(sftp = it.sftp.copy(message = "Enter both remote and local paths before downloading.")) }
+            updateState { it.copy(sftp = it.sftp.copy(message = strings().getString(R.string.status_sftp_download_paths))) }
             return
         }
         val remotePath =
             normalizePath(
                 sftp.transferRemotePath,
-                "Enter both remote and local paths before downloading.",
+                strings().getString(R.string.status_sftp_download_paths),
             ) ?: return
-        startTransfer("Downloading $remotePath to $localPath") { session.download(remotePath, localPath) }
+        startTransfer(strings().getString(R.string.status_sftp_downloading, remotePath, localPath)) { session.download(remotePath, localPath) }
     }
 
     fun downloadPickedDocument(
@@ -206,11 +207,11 @@ internal class SftpTransferCoordinator(
         val remotePath =
             normalizePath(
                 requestedRemotePath,
-                "Select a regular file before choosing a download destination.",
+                strings().getString(R.string.status_sftp_choose),
             ) ?: return
         if (remotePath.isEmpty()) {
             updateState {
-                it.copy(sftp = it.sftp.copy(message = "Select a regular file before choosing a download destination."))
+                it.copy(sftp = it.sftp.copy(message = strings().getString(R.string.status_sftp_choose)))
             }
             return
         }
@@ -285,8 +286,8 @@ internal class SftpTransferCoordinator(
                                         selectedEntry = null,
                                         message =
                                             refresh.exceptionOrNull()?.let { error ->
-                                                "Transfer complete, but the folder could not refresh: ${error.message}"
-                                            } ?: "Transfer complete.",
+                                                strings().getString(R.string.status_sftp_transfer_refresh, error.message)
+                                            } ?: strings().getString(R.string.status_sftp_complete),
                                     ),
                             )
                         }
@@ -295,7 +296,8 @@ internal class SftpTransferCoordinator(
             }.onFailure { error ->
                 if (error is CancellationException) throw error
                 if (isCurrentListing(session, connectionGeneration, navigationGeneration, path)) {
-                    updateState { it.copy(sftp = it.sftp.copy(transferBusy = false, message = error.message ?: "Transfer failed")) }
+                    val message = error.message ?: strings().getString(R.string.status_sftp_transfer_failed)
+                    updateState { it.copy(sftp = it.sftp.copy(transferBusy = false, message = message)) }
                 }
             }
         } finally {
@@ -319,7 +321,7 @@ internal class SftpTransferCoordinator(
                         it.sftp.copy(
                             transferBusy = true,
                             transferProgressText = progress.label(),
-                            message = if (progress.done) "Refreshing folder..." else startedMessage,
+                            message = if (progress.done) strings().getString(R.string.status_sftp_refresh_folder) else startedMessage,
                         ),
                 )
             }
@@ -335,7 +337,7 @@ internal class SftpTransferCoordinator(
             } else {
                 "$bytesTransferred bytes"
             }
-        return if (done) "$progress done" else progress
+        return if (done) strings().getString(R.string.status_sftp_progress_done, progress) else progress
     }
 
     private companion object {

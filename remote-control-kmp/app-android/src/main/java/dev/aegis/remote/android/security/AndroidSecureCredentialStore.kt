@@ -7,6 +7,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import dev.aegis.remote.core.model.SshCredentialsRef
 import dev.aegis.remote.core.security.SecureCredentialStore
+import java.io.IOException
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.UnrecoverableKeyException
@@ -38,9 +39,13 @@ class AndroidSecureCredentialStore(
             decrypt(encrypted)
         } catch (error: Throwable) {
             if (!isCredentialKeyInvalidation(error)) throw error
-            preferences.edit().clear().commit()
+            val invalidated = CredentialStoreInvalidatedException(error)
+            // Wait for the clear result, then remove the invalid key even if persistence failed.
+            if (!preferences.edit().clear().commit()) {
+                invalidated.addSuppressed(IOException("Could not persist the removal of invalidated credentials"))
+            }
             runCatching { keyStore.deleteEntry(KEY_ALIAS) }
-            throw CredentialStoreInvalidatedException(error)
+            throw invalidated
         }
     }
 

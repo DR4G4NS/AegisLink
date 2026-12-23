@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_settings">Ajustes</string>
+    <string name="home_show_addresses">Mostrar direcciones en la lista</string>
+    <string name="home_recent_first">Últimas conexiones primero</string>
+    <string name="home_search">Buscar equipo</string>
+    <string name="home_no_match">No se encontró ese equipo.</string>
+    <string name="home_online_count">En línea · %1$d de %2$d</string>
+    <string name="home_connection_settings">Conexión y ajustes</string>
+    <string name="home_view_only">Solo visualización</string>
+</resources>

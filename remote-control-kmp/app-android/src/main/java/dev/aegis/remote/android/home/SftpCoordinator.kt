@@ -1,6 +1,9 @@
 package dev.aegis.remote.android.home
 
 import android.content.ContentResolver
+import android.content.res.Resources
+import dev.aegis.remote.android.R
+import dev.aegis.remote.android.ui.components.labelRes
 import dev.aegis.remote.core.model.DeviceProfile
 import dev.aegis.remote.core.model.DeviceProfileId
 import dev.aegis.remote.core.model.FileEntry
@@ -27,6 +30,7 @@ import kotlinx.coroutines.launch
  * cancellation. Late listings are discarded when any generation changes.
  */
 internal class SftpCoordinator(
+    private val strings: () -> Resources,
     private val state: StateFlow<AndroidHomeUiState>,
     private val scope: CoroutineScope,
     private val cleanupScope: CoroutineScope,
@@ -47,6 +51,7 @@ internal class SftpCoordinator(
 
     private val transferCoordinator: SftpTransferCoordinator by lazy {
         SftpTransferCoordinator(
+            strings = strings,
             state = state,
             scope = scope,
             contentResolver = contentResolver,
@@ -67,7 +72,7 @@ internal class SftpCoordinator(
         val current = state.value
         val profile = current.profiles.firstOrNull { it.id == current.selectedProfileId } ?: return
         if (!profile.permissions.sftp) {
-            updateState { it.copy(errorMessage = "SFTP access is not permitted for this profile.") }
+            updateState { it.copy(errorMessage = strings().getString(R.string.status_sftp_forbidden)) }
             return
         }
         val connectionGeneration = ++sftpConnectionGenerationState
@@ -83,7 +88,7 @@ internal class SftpCoordinator(
         updateState {
             it.copy(
                 screen = AndroidHomeScreenMode.Sftp,
-                sftp = SftpUiState(path = ".", loading = true, message = "Resolving SSH route..."),
+                sftp = SftpUiState(path = ".", loading = true, message = strings().getString(R.string.status_ssh_resolve).trimEnd()),
                 errorMessage = null,
             )
         }
@@ -100,11 +105,18 @@ internal class SftpCoordinator(
                 val route = resolveRoute(profile)
                 val routeProfile = profile.withSshRoutePort(route)
                 if (isCurrentSftpConnection(connectionGeneration, profile.id)) {
+                    val resources = strings()
                     updateState {
                         it.copy(
                             sftp =
                                 it.sftp.copy(
-                                    message = "Connecting via ${route.host.host}:${routeProfile.sshPort} (${route.route.description})...",
+                                    message =
+                                        resources.getString(
+                                            R.string.status_sftp_connect,
+                                            route.host.host,
+                                            routeProfile.sshPort,
+                                            resources.getString(route.route.type.labelRes()),
+                                        ),
                                 ),
                         )
                     }
@@ -126,7 +138,7 @@ internal class SftpCoordinator(
                                             connected = true,
                                             entries = entries,
                                             capabilityNotice = capabilityNotice,
-                                            message = "Connected to the account-home SFTP root.",
+                                            message = null,
                                         ),
                                 )
                             }
@@ -143,9 +155,10 @@ internal class SftpCoordinator(
                 if (error is CancellationException) throw error
                 if (connectionGeneration == sftpConnectionGenerationState && state.value.screen == AndroidHomeScreenMode.Sftp) {
                     if (activeSftpSession === pendingSession) activeSftpSession = null
+                    val message = error.message ?: strings().getString(R.string.status_sftp_failed)
                     updateState {
                         it.copy(
-                            sftp = it.sftp.copy(loading = false, connected = false, message = error.message ?: "SFTP failed"),
+                            sftp = it.sftp.copy(loading = false, connected = false, message = message),
                             errorMessage = error.message,
                         )
                     }
@@ -206,7 +219,7 @@ internal class SftpCoordinator(
         val currentSftp = state.value.sftp
         if (currentSftp.operationBusy || currentSftp.transferBusy) {
             updateState {
-                it.copy(sftp = it.sftp.copy(message = "Wait for the active SFTP operation before changing folders."))
+                it.copy(sftp = it.sftp.copy(message = strings().getString(R.string.status_sftp_wait)))
             }
             return
         }
@@ -214,20 +227,14 @@ internal class SftpCoordinator(
             runCatching { SftpPath.requireRootRelative(requestedPath) }
                 .onFailure { error ->
                     updateState {
-                        it.copy(sftp = it.sftp.copy(message = error.message ?: "Invalid SFTP path"))
+                        it.copy(sftp = it.sftp.copy(message = error.message ?: strings().getString(R.string.status_sftp_bad_path)))
                     }
                 }.getOrNull() ?: return
         val generation = ++sftpNavigationGenerationState
         sftpNavigationJob?.cancel()
-        updateState {
-            it.copy(
-                sftp =
-                    it.sftp.copy(
-                        loading = true,
-                        message = if (refresh) "Refreshing $target..." else "Opening $target...",
-                    ),
-            )
-        }
+        val messageId = if (refresh) R.string.status_sftp_refreshing else R.string.status_sftp_opening
+        val message = strings().getString(messageId, target)
+        updateState { it.copy(sftp = it.sftp.copy(loading = true, message = message)) }
         sftpNavigationJob =
             scope.launch {
                 runCatching { session.list(target) }
@@ -261,7 +268,7 @@ internal class SftpCoordinator(
                                 sftp =
                                     it.sftp.copy(
                                         loading = false,
-                                        message = error.message ?: "Could not open directory",
+                                        message = error.message ?: strings().getString(R.string.status_sftp_open_failed),
                                     ),
                             )
                         }
@@ -274,7 +281,7 @@ internal class SftpCoordinator(
             childSftpPathOrReport(
                 parent = state.value.sftp.path,
                 name = name,
-                blankMessage = "Enter a folder name.",
+                blankMessage = strings().getString(R.string.status_sftp_enter_folder),
             ) ?: return
         updateState { it.copy(sftp = it.sftp.copy(operationPath = child)) }
         createDirectory()
@@ -286,14 +293,14 @@ internal class SftpCoordinator(
     ) {
         val selected = state.value.sftp.selectedEntry
         if (selected?.path != expectedPath) {
-            updateState { it.copy(sftp = it.sftp.copy(message = "The selected file changed; reopen its details and retry.")) }
+            updateState { it.copy(sftp = it.sftp.copy(message = strings().getString(R.string.status_sftp_changed))) }
             return
         }
         val target =
             childSftpPathOrReport(
                 parent = SftpPath.parent(selected.path),
                 name = name,
-                blankMessage = "Enter a new name.",
+                blankMessage = strings().getString(R.string.status_sftp_enter_name),
             ) ?: return
         updateState {
             it.copy(
@@ -310,7 +317,7 @@ internal class SftpCoordinator(
     fun deleteSelectedEntry(expectedPath: String) {
         val selected = state.value.sftp.selectedEntry
         if (selected?.path != expectedPath) {
-            updateState { it.copy(sftp = it.sftp.copy(message = "The selected file changed; reopen its details and retry.")) }
+            updateState { it.copy(sftp = it.sftp.copy(message = strings().getString(R.string.status_sftp_changed))) }
             return
         }
         updateState { it.copy(sftp = it.sftp.copy(operationPath = selected.path)) }
@@ -329,7 +336,7 @@ internal class SftpCoordinator(
         return runCatching { SftpPath.child(parent, name) }
             .onFailure { error ->
                 updateState {
-                    it.copy(sftp = it.sftp.copy(message = error.message ?: "Invalid remote name"))
+                    it.copy(sftp = it.sftp.copy(message = error.message ?: strings().getString(R.string.status_sftp_bad_name)))
                 }
             }.getOrNull()
     }
@@ -339,11 +346,11 @@ internal class SftpCoordinator(
         val path =
             normalizeSftpPathOrReport(
                 state.value.sftp.operationPath,
-                "Enter a remote directory path before creating it.",
+                strings().getString(R.string.status_sftp_enter_path),
             ) ?: return
         runSftpOperation(
-            startedMessage = "Creating directory $path...",
-            successMessage = "Directory created.",
+            startedMessage = strings().getString(R.string.status_sftp_creating, path),
+            successMessage = strings().getString(R.string.status_sftp_created),
         ) {
             session.mkdir(path)
         }
@@ -354,16 +361,16 @@ internal class SftpCoordinator(
         val from =
             normalizeSftpPathOrReport(
                 state.value.sftp.operationPath,
-                "Enter both source and target remote paths before renaming.",
+                strings().getString(R.string.status_sftp_enter_paths),
             ) ?: return
         val to =
             normalizeSftpPathOrReport(
                 state.value.sftp.renameTargetPath,
-                "Enter both source and target remote paths before renaming.",
+                strings().getString(R.string.status_sftp_enter_paths),
             ) ?: return
         runSftpOperation(
-            startedMessage = "Renaming $from to $to...",
-            successMessage = "Path renamed.",
+            startedMessage = strings().getString(R.string.status_sftp_renaming, from, to),
+            successMessage = strings().getString(R.string.status_sftp_renamed),
         ) {
             session.rename(from, to)
         }
@@ -374,11 +381,11 @@ internal class SftpCoordinator(
         val path =
             normalizeSftpPathOrReport(
                 state.value.sftp.operationPath,
-                "Enter a remote file or directory path before deleting.",
+                strings().getString(R.string.status_sftp_delete_path),
             ) ?: return
         runSftpOperation(
-            startedMessage = "Deleting $path...",
-            successMessage = "Path deleted.",
+            startedMessage = strings().getString(R.string.status_sftp_deleting, path),
+            successMessage = strings().getString(R.string.status_sftp_deleted),
         ) {
             session.delete(path)
         }
@@ -429,7 +436,7 @@ internal class SftpCoordinator(
                                         it.sftp.copy(
                                             operationBusy = false,
                                             loading = false,
-                                            message = error.message ?: "SFTP operation failed",
+                                            message = error.message ?: strings().getString(R.string.status_sftp_op_failed),
                                         ),
                                 )
                             }
@@ -514,16 +521,17 @@ internal class SftpCoordinator(
         return runCatching { SftpPath.requireRootRelative(path) }
             .onFailure { error ->
                 updateState {
-                    it.copy(sftp = it.sftp.copy(message = error.message ?: "Invalid remote path"))
+                    it.copy(sftp = it.sftp.copy(message = error.message ?: strings().getString(R.string.status_sftp_remote_invalid)))
                 }
             }.getOrNull()
     }
 
     fun cancelTransfer() {
-        val session = activeSftpSession
+        val session = activeSftpSession ?: return
         val transferJob = transferCoordinator.cancel()
         activeSftpSession = null
         sftpConnectionGenerationState += 1
+        val generation = sftpConnectionGenerationState
         sftpNavigationGenerationState += 1
         val connectJob = sftpConnectJob
         sftpConnectJob = null
@@ -538,20 +546,19 @@ internal class SftpCoordinator(
             it.copy(
                 sftp =
                     it.sftp.copy(
+                        connected = false,
                         transferBusy = true,
-                        message = "Cancelling transfer and releasing the SFTP connection...",
+                        message = strings().getString(R.string.status_sftp_cancelling),
                     ),
             )
         }
         scope.launch {
-            val cancellation =
-                runCatching {
-                    session?.cancelTransfer() ?: SftpTransferCancellation.NoActiveTransfer
-                }
-            runCatching { session?.close() }
+            val cancellation = runCatching { session.cancelTransfer() }
+            runCatching { session.close() }
             transferJob?.cancelAndJoin()
             operationJob?.cancelAndJoin()
             connectJob?.cancelAndJoin()
+            if (generation != sftpConnectionGenerationState) return@launch
             updateState {
                 it.copy(
                     sftp =
@@ -563,22 +570,20 @@ internal class SftpCoordinator(
                                     onSuccess = { result ->
                                         when (result) {
                                             SftpTransferCancellation.Cancelled -> {
-                                                "SFT-7106: Transfer physically cancelled. " +
-                                                    "The SFTP socket was closed; reconnect to continue browsing."
+                                                strings().getString(R.string.status_sftp_cancelled)
                                             }
 
                                             SftpTransferCancellation.AlreadyFinishing -> {
-                                                "The transfer had already reached its safe publication boundary. " +
-                                                    "The SFTP session is closed; reconnect and refresh to confirm the completed file."
+                                                strings().getString(R.string.status_sftp_finishing)
                                             }
 
                                             SftpTransferCancellation.NoActiveTransfer -> {
-                                                "No active transfer remained. The SFTP session was closed."
+                                                strings().getString(R.string.status_sftp_no_transfer)
                                             }
                                         }
                                     },
                                     onFailure = { error ->
-                                        "The SFTP session was closed while cancelling: ${error.message ?: "unknown error"}"
+                                        strings().getString(R.string.status_sftp_cancel_error, error.message ?: error::class.simpleName)
                                     },
                                 ),
                         ),
@@ -591,7 +596,7 @@ internal class SftpCoordinator(
 
     private fun TransferResumeCapability.capabilityNotice(): String =
         when (this) {
-            TransferResumeCapability.Supported -> "Transfers support verified resume."
-            is TransferResumeCapability.Unsupported -> "$reasonCode: Resume disabled (fail-closed): $reason"
+            TransferResumeCapability.Supported -> strings().getString(R.string.status_sftp_resume)
+            is TransferResumeCapability.Unsupported -> strings().getString(R.string.status_sftp_resume_disabled, reasonCode, reason)
         }
 }

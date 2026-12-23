@@ -40,6 +40,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.timeout
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.client.request.get
@@ -80,7 +81,11 @@ class KtorRelayClient(
     override suspend fun connect() {
         _states.update { RelayConnectionState.Connecting }
         runCatching {
-            httpClient.get(endpoint("/health"))
+            val health =
+                httpClient.get(endpoint("/health")) {
+                    timeout { requestTimeoutMillis = RELAY_CONNECT_TIMEOUT_MILLIS }
+                }
+            check(health.status.value in 200..299) { "RELAY_HEALTH_HTTP_${health.status.value}" }
         }.onSuccess {
             _states.update { RelayConnectionState.Connected }
         }.onFailure { error ->
@@ -122,6 +127,7 @@ class KtorRelayClient(
         val response =
             httpClient
                 .post(endpoint("/v3/devices/register")) {
+                    timeout { requestTimeoutMillis = RELAY_REQUEST_TIMEOUT_MILLIS }
                     contentType(ContentType.Application.Json)
                     setBody(
                         RegisterRelayDeviceV2Request(
@@ -205,6 +211,7 @@ class KtorRelayClient(
         val response =
             httpClient
                 .post(endpoint("/v3/devices/rotate-key")) {
+                    timeout { requestTimeoutMillis = RELAY_REQUEST_TIMEOUT_MILLIS }
                     contentType(ContentType.Application.Json)
                     setBody(
                         RotateRelayDeviceKeyV2Request(
@@ -268,6 +275,7 @@ class KtorRelayClient(
         val response =
             httpClient
                 .post(endpoint("/v3/devices/revoke")) {
+                    timeout { requestTimeoutMillis = RELAY_REQUEST_TIMEOUT_MILLIS }
                     contentType(ContentType.Application.Json)
                     setBody(
                         RevokeRelayDeviceV2Request(
@@ -295,6 +303,7 @@ class KtorRelayClient(
         val current = requireRegistration()
         val httpResponse =
             httpClient.post(endpoint("/sessions")) {
+                timeout { requestTimeoutMillis = RELAY_REQUEST_TIMEOUT_MILLIS }
                 contentType(ContentType.Application.Json)
                 header(HttpHeaders.Authorization, "Bearer ${current.authToken.tokenRef}")
                 setBody(
@@ -318,6 +327,7 @@ class KtorRelayClient(
         val current = requireRegistration()
         return httpClient
             .post(endpoint("/sessions/${sessionId.value}/approval")) {
+                timeout { requestTimeoutMillis = RELAY_REQUEST_TIMEOUT_MILLIS }
                 contentType(ContentType.Application.Json)
                 header(HttpHeaders.Authorization, "Bearer ${current.authToken.tokenRef}")
                 header("X-Relay-Device-Id", current.relayDeviceId.value)
@@ -329,6 +339,7 @@ class KtorRelayClient(
         val current = requireRegistration()
         return httpClient
             .get(endpoint("/turn/credentials")) {
+                timeout { requestTimeoutMillis = RELAY_REQUEST_TIMEOUT_MILLIS }
                 header(HttpHeaders.Authorization, "Bearer ${current.authToken.tokenRef}")
                 header("X-Relay-Device-Id", current.relayDeviceId.value)
             }.body<RelayTurnCredentials>()
@@ -397,6 +408,7 @@ class KtorRelayClient(
         val challenge =
             httpClient
                 .post(endpoint("/v3/devices/challenge")) {
+                    timeout { requestTimeoutMillis = RELAY_REQUEST_TIMEOUT_MILLIS }
                     contentType(ContentType.Application.Json)
                     setBody(
                         RelayDeviceChallengeRequest(
@@ -419,7 +431,10 @@ class KtorRelayClient(
         return challenge
     }
 
-    private fun endpoint(path: String): String = "${baseUrl.trimEnd('/')}$path"
+    private fun endpoint(path: String): String {
+        require(isAllowedRelayUrl(baseUrl)) { "Relay requires an HTTPS address or local loopback." }
+        return "${baseUrl.trimEnd('/')}$path"
+    }
 
     private fun webSocketBaseUrl(): String {
         val trimmed = baseUrl.trimEnd('/')
@@ -568,18 +583,20 @@ private class KtorRelayProtocolTextTransport(
 
 fun defaultKtorRelayHttpClient(json: Json = relayClientJson): HttpClient =
     HttpClient {
+        // Relay identity and authorization are bound to the configured origin.
+        followRedirects = false
         install(ContentNegotiation) {
             json(json)
         }
         install(WebSockets)
-        // Only the connection phase is bounded: a request timeout would also kill
-        // long-lived relay WebSocket sessions, which must stay open indefinitely.
+        // Set REST request deadlines per call. Long-lived WebSockets only need a connection deadline.
         install(HttpTimeout) {
             connectTimeoutMillis = RELAY_CONNECT_TIMEOUT_MILLIS
         }
     }
 
 private const val RELAY_CONNECT_TIMEOUT_MILLIS = 10_000L
+private const val RELAY_REQUEST_TIMEOUT_MILLIS = 15_000L
 
 val relayClientJson: Json =
     Json {

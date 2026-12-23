@@ -23,6 +23,9 @@ android {
     namespace = "dev.aegis.remote.android"
     compileSdk = 35
 
+    // Aegis can switch languages offline, including after installation from an app bundle.
+    bundle.language.enableSplit = false
+
     defaultConfig {
         applicationId = "dev.aegis.remote.android"
         minSdk = 26
@@ -150,6 +153,6 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation(libs.kotlinx.coroutines.test)
     // Loopback-only real SSH/SFTP protocol fixture; never shipped in the APK.
-    testImplementation("org.apache.sshd:sshd-core:2.12.1")
-    testImplementation("org.apache.sshd:sshd-sftp:2.12.1")
+    testImplementation(libs.apache.sshd.core)
+    testImplementation(libs.apache.sshd.sftp)
 }

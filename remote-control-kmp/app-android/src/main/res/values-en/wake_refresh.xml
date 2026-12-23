@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wake_no_permission">Not allowed</string>
+    <string name="wake_not_ready">No adapter</string>
+    <string name="wake_wait">Waiting for PC…</string>
+    <string name="wake_lan_hint">Connect your phone to the same local network as your PC. Choose the adapter connected to the router.</string>
+    <string name="wake_show">Adapter · %1$s</string>
+    <string name="wake_hide">Hide adapters</string>
+    <string name="wake_confirming">Wake request sent. Waiting for Aegis on your PC to respond…</string>
+    <string name="wake_invalid_adapter">Check the adapter settings on the PC and pair it again.</string>
+    <string name="wake_send_failed">Could not send the wake request. Connect your phone to the same Wi-Fi network as your PC and retry.</string>
+    <string name="wake_save_failed">Could not save the adapter. Check that your PC is still paired.</string>
+    <string name="remote_address_error">Enter an IP address or hostname without a scheme, port or path.</string>
+    <string name="remote_port_error">Use a number from 1 to 65535.</string>
+    <string name="remote_help">Setup guide</string>
+    <string name="remote_hide_help">Hide guide</string>
+    <string name="remote_undo">Undo changes</string>
+    <string name="remote_recheck">Check address</string>
+    <string name="remote_remove_body">This will remove %1$s. You can still use this PC on your local network.</string>
+    <string name="remote_removed">Remote address removed. Local pairing is unchanged.</string>
+    <string name="remote_remove_failed">Could not remove the address. Try again.</string>
+    <string name="remote_test_failed">Could not finish the test. Check your connection and try again.</string>
+    <string name="remote_candidate">Candidate path</string>
+    <string name="remote_reachable">Responding · %1$s</string>
+    <string name="remote_unreachable">No response · %1$s</string>
+    <string name="remote_ms">%1$d ms</string>
+</resources>

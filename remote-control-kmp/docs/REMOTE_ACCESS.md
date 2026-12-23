@@ -7,13 +7,21 @@ la app funcionando y el PC debe seguir apareciendo conectado.
 
 ## Conexión sencilla
 
-1. Vincula el teléfono mediante el QR de Aegis, con ambos equipos en el mismo Wi-Fi.
-2. Instala [Tailscale](https://tailscale.com/docs/how-to/connect-to-devices) en el
-   PC y el teléfono. Inicia sesión en la misma cuenta y actívalo en ambos.
-3. En Android, abre el PC vinculado → **Acceso remoto** y copia la dirección del
-   PC que muestra Tailscale. Pulsa **Guardar y comprobar**.
-4. Apaga el Wi-Fi del teléfono y prueba con datos móviles. Abre la pantalla,
-   terminal y archivos para comprobar las funciones que tengas permitidas.
+Si ya vinculaste el teléfono, conserva el perfil y pasa del paso 1 al 3.
+
+1. Instala [Tailscale](https://tailscale.com/docs/how-to/connect-to-devices) en el
+   PC y el teléfono. Actívalo en ambos y comprueba que pertenecen a la misma red de Tailscale.
+2. Con ambos equipos en la misma red local, abre **Inicio** en el PC. En Android,
+   pulsa **Escanear QR** o **Vincular un equipo** si ya tienes equipos guardados.
+   Escanea el QR y aprueba la solicitud en el PC. Si el QR caducó, pulsa
+   **Renovar QR** en el PC. Si Aegis detecta la IPv4 local y
+   la [IPv4 de Tailscale](https://tailscale.com/docs/reference/reserved-ip-addresses),
+   el QR incluye ambas. Android da prioridad a la red local.
+3. En Android, elige el PC vinculado y abre **Acceso remoto**.
+   Si falta la dirección, escribe la IPv4 del PC que muestra Tailscale o su nombre
+   de MagicDNS. Puedes cambiarla sin volver a vincular los equipos.
+4. Apaga el Wi-Fi del teléfono y pulsa **Guardar y comprobar** con datos móviles.
+   Prueba la pantalla, la terminal y los archivos según los permisos concedidos.
 
 No hace falta configurar un servidor ni abrir puertos en el router. Tailscale
 conecta los dispositivos directamente cuando la red lo permite y dispone de una

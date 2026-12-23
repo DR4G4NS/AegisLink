@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="viewer_remote">Remote connection</string>
+    <string name="viewer_sent">Sent to your PC.</string>
+    <string name="viewer_need_session">Open the remote screen to send text.</string>
+    <string name="viewer_empty">There is no text to copy.</string>
+    <string name="viewer_action_failed">Could not complete the action. Check your connection and try again.</string>
+    <string name="viewer_paused">Offline</string>
+    <string name="viewer_connecting">Connecting…</string>
+    <string name="viewer_offline_help">Make sure your PC is on and AegisLink is open, then reconnect.</string>
+    <string name="viewer_access_full">You can control your PC and share text.</string>
+    <string name="viewer_access_control">You can use the mouse and keyboard. Clipboard sharing is off.</string>
+    <string name="viewer_access_clipboard">You can view the screen and share text. Remote control is off.</string>
+    <string name="viewer_access_view">View only. Remote control and clipboard sharing are off.</string>
+    <string name="viewer_screen">Display %1$d</string>
+    <string name="viewer_main_screen">Display %1$d · Main</string>
+    <string name="viewer_quality_motion">For more responsive scrolling and pointer movement.</string>
+    <string name="viewer_quality_balanced">Balances sharp detail and smooth motion.</string>
+    <string name="viewer_quality_detail">Helps you read small text. May use more data.</string>
+    <string name="viewer_quality_battery">Updates the image less often to save battery.</string>
+    <string name="viewer_quality_data">Uses less data on mobile networks.</string>
+</resources>

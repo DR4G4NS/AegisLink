@@ -25,12 +25,12 @@ only the Aegis-owned instance and marked keys.
 
 1. Windows includes the SSH port and real host-key fingerprint in signed QR
    payload v3.
-2. Android verifies the QR and stores the pin in the PC profile.
+2. Android verifies the QR and checks the host-key fingerprint.
 3. Android generates the SSH keypair locally and stores a secure private-key
    reference.
-4. Only after visible Windows approval does Android send the public key for
-   enrollment.
-5. Windows writes a uniquely marked authorized-key entry for that device.
+4. Android includes its SSH public key in the pairing request.
+5. After approval, Windows writes a uniquely marked authorized-key entry for
+   that device and Android saves the PC profile with its SSH pin.
 6. Revocation removes the exact marked entry and closes active Aegis
    authorization.
 
@@ -38,7 +38,7 @@ The QR and relay never receive the private SSH key or a Windows password.
 
 ## Terminal
 
-Android resolves an explicitly reachable LAN, VPN, or manual TCP route, pins the
+Android resolves a reachable LAN, VPN or configured remote TCP route, pins the
 server host key before authentication, opens a PTY/shell through SSHJ, streams
 bounded output, sends input, resizes the PTY, and applies bounded reconnect
 policy. Host-key change, unavailable route, timeout, authentication error, or

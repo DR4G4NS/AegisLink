@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="files_close_search">Cerrar búsqueda</string>
+    <string name="files_parent_folder">Subir una carpeta</string>
+    <string name="files_show_path">Mostrar ruta y carpetas superiores</string>
+    <string name="files_toggle_selection">Cambiar selección del archivo</string>
+    <string name="files_invalid_name">Usa un nombre válido, sin barras ni rutas.</string>
+    <string name="files_ascending">Orden ascendente. Toca para invertirlo.</string>
+    <string name="files_descending">Orden descendente. Toca para invertirlo.</string>
+</resources>

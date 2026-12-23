@@ -59,18 +59,6 @@ def main() -> None:
     adaptive = fitted_icon(source, 432, 0.64)
     save_png(adaptive, ANDROID_RES / "drawable-nodpi" / "aegis_icon_foreground.png")
 
-    density_sizes = {
-        "mipmap-mdpi": 48,
-        "mipmap-hdpi": 72,
-        "mipmap-xhdpi": 96,
-        "mipmap-xxhdpi": 144,
-        "mipmap-xxxhdpi": 192,
-    }
-    for folder, size in density_sizes.items():
-        legacy = fitted_icon(source, size, 0.76, background=(0, 0, 0, 255))
-        save_png(legacy, ANDROID_RES / folder / "ic_launcher.png")
-        save_png(legacy, ANDROID_RES / folder / "ic_launcher_round.png")
-
 
 if __name__ == "__main__":
     main()

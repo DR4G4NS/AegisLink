@@ -11,12 +11,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -31,12 +29,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -63,6 +63,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.AlertDialog
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
+import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.Divider
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.OutlinedTextField
@@ -94,6 +95,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -102,7 +104,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
@@ -112,7 +116,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
@@ -127,11 +130,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.isTraySupported
 import androidx.compose.ui.window.rememberWindowState
@@ -144,6 +149,7 @@ import dev.aegis.remote.core.model.DeviceAuthorization
 import dev.aegis.remote.core.model.DevicePermissions
 import dev.aegis.remote.desktop.agent.AegisOpenSshManager
 import dev.aegis.remote.desktop.agent.AgentLogEntry
+import dev.aegis.remote.desktop.agent.AgentLogEventCode
 import dev.aegis.remote.desktop.agent.CapabilityStatus
 import dev.aegis.remote.desktop.agent.DesktopAgent
 import dev.aegis.remote.desktop.agent.DesktopAgentFactory
@@ -159,9 +165,8 @@ import dev.aegis.remote.desktop.agent.LinuxPreflightStatus
 import dev.aegis.remote.desktop.agent.LinuxUfwApplyResult
 import dev.aegis.remote.desktop.agent.LinuxUfwInspection
 import dev.aegis.remote.desktop.agent.LinuxUfwOnboardingManager
-import dev.aegis.remote.desktop.agent.ManualConnectionValue
-import dev.aegis.remote.desktop.agent.ManualConnectionValueStatus
 import dev.aegis.remote.desktop.agent.RelayConfigurationMessageCode
+import dev.aegis.remote.desktop.agent.TrustStoreFailureReason
 import dev.aegis.remote.desktop.agent.WindowsAegisOpenSshProvisioner
 import dev.aegis.remote.desktop.agent.WindowsPreflightCapability
 import dev.aegis.remote.desktop.agent.WindowsPreflightStatus
@@ -192,6 +197,7 @@ import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.imageio.ImageIO
 import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 
 fun main() {
     LinuxDesktopEnvironment.prepare()
@@ -207,9 +213,15 @@ fun main() {
                     )
                 }
             val state by agent.state.collectAsState()
+            val appScope = rememberCoroutineScope()
+            val androidControl = remember { AndroidControl(appScope) }
             val windowState = rememberWindowState(width = 1120.dp, height = 760.dp)
             var windowVisible by remember { mutableStateOf(true) }
             var selectedSection by remember { mutableStateOf(DesktopSection.Home) }
+            val immersive = androidControl.fullscreen != null && selectedSection == DesktopSection.Android && windowVisible
+            LaunchedEffect(immersive) {
+                if (!immersive) androidControl.showFullscreen(null)
+            }
             var foregroundRequest by remember { mutableStateOf(0) }
             var language by remember { mutableStateOf(DesktopLanguageStore.load()) }
             val zoomPreferences = remember { DesktopZoomPreferences() }
@@ -269,6 +281,7 @@ fun main() {
             }
 
             fun exitAegis() {
+                androidControl.stopAll()
                 agent.stop()
                 exitApplication()
             }
@@ -286,13 +299,22 @@ fun main() {
                     trayMenuAnchor = java.awt.Point(1500, 900)
                 }
             }
-            var trayCopiedAt by remember { mutableStateOf(0L) }
+            val pendingCount = state.pendingPairingRequests.size + state.pendingRelaySessions.size
+            val trustIssue = state.trustIssueKey
+            val trayStatus =
+                when {
+                    trustIssue != null -> language.text(trustIssue)
+                    pendingCount > 0 -> language.text(if (pendingCount == 1) "request.pending.one" else "request.pending.many").format(pendingCount)
+                    !state.pairingServerRunning -> language.text("tray.menu.status.starting")
+                    !state.remoteInputEnabled -> language.text("tray.menu.paused")
+                    else -> language.text("tray.menu.status.ready")
+                }
             val trayImage = remember { loadTrayImage() }
             val trayAvailable =
                 if (isTraySupported && trayImage != null) {
                     rememberAegisTrayIcon(
                         icon = trayImage,
-                        tooltip = if (state.pairingServerRunning) language.text("tray.ready") else language.text("tray.default"),
+                        tooltip = "Aegis · $trayStatus",
                         onPrimaryClick = { EventQueue.invokeLater { showMainWindow() } },
                         onOpenMenu = { point -> EventQueue.invokeLater { trayMenuAnchor = point } },
                     )
@@ -301,42 +323,14 @@ fun main() {
                 }
 
             trayMenuAnchor?.let { anchor ->
-                val pendingCount = state.pendingPairingRequests.size + state.pendingRelaySessions.size
                 val pairedCount = state.authorizedDevices.count { it.revokedAtEpochMillis == null }
                 val entries =
                     buildList {
-                        add(
-                            TrayMenuEntry.Header(
-                                title = "Aegis Remote Desktop",
-                                subtitle =
-                                    if (state.pairingServerRunning) {
-                                        language.text("tray.menu.status.ready")
-                                    } else {
-                                        language.text("tray.menu.status.starting")
-                                    },
-                                ready = state.pairingServerRunning,
-                            ),
-                        )
-                        add(
-                            TrayMenuEntry.Info(
-                                when (pairedCount) {
-                                    0 -> language.text("tray.menu.devices.none")
-                                    1 -> language.text("tray.menu.devices.one")
-                                    else -> language.text("tray.menu.devices.many").format(pairedCount)
-                                },
-                            ),
-                        )
+                        val ready = trustIssue == null && state.pairingServerRunning && state.remoteInputEnabled && pendingCount == 0
+                        add(TrayMenuEntry.Header("Aegis Remote Desktop", trayStatus, ready))
                         if (pendingCount > 0) {
-                            add(
-                                TrayMenuEntry.Info(
-                                    if (pendingCount == 1) {
-                                        language.text("tray.menu.pending.one")
-                                    } else {
-                                        language.text("tray.menu.pending.many").format(pendingCount)
-                                    },
-                                    accent = true,
-                                ),
-                            )
+                            val target = if (state.pendingPairingRequests.isEmpty()) DesktopSection.Activity else DesktopSection.Home
+                            add(TrayMenuEntry.Action(language.text("tray.menu.review"), onClick = { showMainWindow(target) }))
                         }
                         add(TrayMenuEntry.Divider)
                         add(
@@ -345,40 +339,29 @@ fun main() {
                                 onClick = { if (windowVisible) windowVisible = false else showMainWindow() },
                             ),
                         )
-                        add(TrayMenuEntry.Action(language.text("tray.menu.devices_section"), onClick = { showMainWindow(DesktopSection.Devices) }))
+                        add(TrayMenuEntry.Action(language.text("tray.menu.show_qr"), onClick = { showMainWindow(DesktopSection.Home) }))
                         add(
                             TrayMenuEntry.Action(
-                                language.text("tray.menu.activity"),
-                                onClick = { showMainWindow(DesktopSection.Activity) },
-                                trailing = pendingCount.takeIf { it > 0 }?.toString(),
+                                language.text("section.devices.label"),
+                                onClick = { showMainWindow(DesktopSection.Devices) },
+                                trailing = pairedCount.takeIf { it > 0 }?.toString(),
                             ),
                         )
-                        add(TrayMenuEntry.Action(language.text("tray.menu.settings"), onClick = { showMainWindow(DesktopSection.Settings) }))
+                        add(
+                            TrayMenuEntry.Action(
+                                language.text("section.android.title"),
+                                onClick = { showMainWindow(DesktopSection.Android) },
+                                trailing = androidControl.activeCount.takeIf { it > 0 }?.toString(),
+                            ),
+                        )
+                        if (androidControl.activeCount > 0) {
+                            add(TrayMenuEntry.Action(language.text("tray.menu.stop_android"), onClick = androidControl::stopAll, destructive = true))
+                        }
+                        add(TrayMenuEntry.Action(language.text("section.activity.label"), onClick = { showMainWindow(DesktopSection.Activity) }))
+                        add(TrayMenuEntry.Action(language.text("section.settings.label"), onClick = { showMainWindow(DesktopSection.Settings) }))
                         add(TrayMenuEntry.Divider)
                         add(TrayMenuEntry.Toggle(language.text("tray.menu.remote_input"), state.remoteInputEnabled, agent::setRemoteInputEnabled))
                         add(TrayMenuEntry.Toggle(language.text("tray.menu.clipboard"), state.clipboardSyncEnabled, agent::setClipboardSyncEnabled))
-                        add(TrayMenuEntry.Divider)
-                        add(
-                            TrayMenuEntry.Action(
-                                language.text("tray.menu.refresh_qr"),
-                                onClick = agent::refreshPairingQr,
-                                keepOpen = true,
-                            ),
-                        )
-                        state.pairingCode?.let { code ->
-                            val copiedRecently = System.currentTimeMillis() - trayCopiedAt < 2_000
-                            add(
-                                TrayMenuEntry.Action(
-                                    language.text("tray.menu.copy_code"),
-                                    onClick = {
-                                        copyToSystemClipboard(code)
-                                        trayCopiedAt = System.currentTimeMillis()
-                                    },
-                                    trailing = if (copiedRecently) language.text("tray.menu.copied") else null,
-                                    keepOpen = true,
-                                ),
-                            )
-                        }
                         add(TrayMenuEntry.Divider)
                         add(TrayMenuEntry.Action(language.text("tray.menu.exit"), onClick = ::exitAegis, destructive = true))
                     }
@@ -391,10 +374,10 @@ fun main() {
             }
 
             if (windowVisible) {
-                Window(
-                    onCloseRequest = { exitAegis() },
-                    title = "Aegis Remote Desktop",
+                AegisWindow(
+                    onCloseRequest = { if (immersive) androidControl.showFullscreen(null) else exitAegis() },
                     state = windowState,
+                    immersive = immersive,
                     icon = appIcon,
                 ) {
                     val baseDensity = LocalDensity.current
@@ -403,11 +386,11 @@ fun main() {
                         rootFocusRequester.requestFocus()
                         window.minimumSize = Dimension(720, 520)
                         window.background = java.awt.Color(0, 0, 0)
-                        applyDarkWindowsFrame(window)
+                        if (!immersive) applyDarkWindowsFrame(window)
                     }
                     LaunchedEffect(foregroundRequest) {
                         if (foregroundRequest > 0) {
-                            window.extendedState = Frame.NORMAL
+                            if (window.extendedState == Frame.ICONIFIED) window.extendedState = Frame.NORMAL
                             window.isVisible = true
                             window.toFront()
                             window.requestFocus()
@@ -427,6 +410,14 @@ fun main() {
                                             .onPreviewKeyEvent { event ->
                                                 if (event.type != KeyEventType.KeyDown) {
                                                     false
+                                                } else if (immersive && (event.key == Key.Escape || event.key == Key.F11)) {
+                                                    androidControl.showFullscreen(null)
+                                                    true
+                                                } else if (event.key == Key.F11 && selectedSection == DesktopSection.Android &&
+                                                    androidControl.singleEmbeddedScreen
+                                                ) {
+                                                    androidControl.showFullscreen(androidControl.active.single())
+                                                    true
                                                 } else {
                                                     desktopZoomActionForShortcut(
                                                         key = desktopZoomShortcutKey(event.key),
@@ -442,6 +433,7 @@ fun main() {
                                 ) {
                                     DesktopAgentApp(
                                         state = state,
+                                        androidControl = androidControl,
                                         selectedSection = selectedSection,
                                         onSelectSection = { selectedSection = it },
                                         approve = agent::approvePairing,
@@ -458,6 +450,8 @@ fun main() {
                                         setClipboardSync = agent::setClipboardSyncEnabled,
                                         setAutostart = agent::setAutostartEnabled,
                                         configureRelay = agent::configureRelay,
+                                        setRelayPaused = agent::setRelayPaused,
+                                        retryRelay = agent::retryRelayConnection,
                                         clearRelay = agent::clearRelayConfiguration,
                                         rotateRelayIdentity = agent::rotateRelayIdentity,
                                         restoreTrustStoreFromBackup = agent::restoreTrustStoreFromBackup,
@@ -486,7 +480,9 @@ fun main() {
                 val approvalWidth = (560 * approvalScale).dp
                 val approvalHeight = (420 * approvalScale).dp
                 Window(
-                    onCloseRequest = { agent.rejectPairing(request.requestId) },
+                    onCloseRequest = {
+                        if (request.requestId !in state.approvingPairingIds) agent.rejectPairing(request.requestId)
+                    },
                     title = language.text("approval.required"),
                     state = rememberWindowState(width = approvalWidth, height = approvalHeight),
                     icon = appIcon,
@@ -510,6 +506,7 @@ fun main() {
                             CompositionLocalProvider(LocalDesktopLanguage provides language) {
                                 StandalonePairingApproval(
                                     request = request,
+                                    approving = request.requestId in state.approvingPairingIds,
                                     approve = agent::approvePairing,
                                     reject = agent::rejectPairing,
                                 )
@@ -524,6 +521,37 @@ fun main() {
     }
 }
 
+// Keep the normal frame's geometry separate. Switching a decorated AWT peer
+// in place can restore physical pixels as logical coordinates at high DPI.
+@Composable
+private fun AegisWindow(
+    onCloseRequest: () -> Unit,
+    state: WindowState,
+    immersive: Boolean,
+    icon: Painter,
+    content: @Composable FrameWindowScope.() -> Unit,
+) {
+    Window(
+        onCloseRequest = onCloseRequest,
+        title = "Aegis Remote Desktop",
+        state = state,
+        visible = !immersive,
+        icon = icon,
+    ) {
+        if (!immersive) content()
+    }
+    if (immersive) {
+        Window(
+            onCloseRequest = onCloseRequest,
+            title = "Aegis Remote Desktop · Android",
+            state = rememberWindowState(placement = WindowPlacement.Fullscreen, position = state.position),
+            undecorated = true,
+            icon = icon,
+            content = content,
+        )
+    }
+}
+
 private fun loadTrayImage(): BufferedImage? =
     runCatching {
         Thread
@@ -532,12 +560,6 @@ private fun loadTrayImage(): BufferedImage? =
             .getResourceAsStream("icons/aegis-tray-icon.png")
             ?.use(ImageIO::read)
     }.getOrNull()
-
-internal fun copyToSystemClipboard(text: String) {
-    runCatching {
-        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
-    }
-}
 
 internal fun packagedAegisOpenSshManager(): AegisOpenSshManager? {
     val osName = System.getProperty("os.name", "")
@@ -586,7 +608,7 @@ internal fun OnyxTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun t(key: String): String = LocalDesktopLanguage.current.text(key)
+internal fun t(key: String): String = LocalDesktopLanguage.current.text(key)
 
 @Composable
 private fun tf(
@@ -598,6 +620,7 @@ private fun tf(
 @Suppress("FunctionNaming", "LongParameterList", "LongMethod")
 private fun DesktopAgentApp(
     state: DesktopAgentState,
+    androidControl: AndroidControl,
     selectedSection: DesktopSection,
     onSelectSection: (DesktopSection) -> Unit,
     approve: (String) -> Unit,
@@ -614,6 +637,8 @@ private fun DesktopAgentApp(
     setClipboardSync: (Boolean) -> Unit,
     setAutostart: (Boolean) -> Unit,
     configureRelay: (String, String) -> Unit,
+    setRelayPaused: (Boolean) -> Unit,
+    retryRelay: () -> Unit,
     clearRelay: () -> Unit,
     rotateRelayIdentity: () -> Unit,
     restoreTrustStoreFromBackup: (String) -> Unit,
@@ -643,15 +668,23 @@ private fun DesktopAgentApp(
         color = Onyx.Background,
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val compactSidebar = maxWidth < COMPACT_SIDEBAR_BREAKPOINT
+            val android = selectedSection == DesktopSection.Android
+            val compactSidebar = maxWidth < COMPACT_SIDEBAR_BREAKPOINT || (android && androidControl.hasEmbeddedScreens)
             val contentPadding = if (maxWidth < 1_000.dp) 20.dp else 32.dp
             Row(modifier = Modifier.fillMaxSize()) {
-                Sidebar(
-                    state = state,
-                    selectedSection = selectedSection,
-                    onSelectSection = onSelectSection,
-                    compact = compactSidebar,
-                )
+                if (androidControl.fullscreen == null) {
+                    Sidebar(
+                        state = state,
+                        selectedSection = selectedSection,
+                        onSelectSection = onSelectSection,
+                        compact = compactSidebar,
+                    )
+                }
+                if (android) {
+                    // A native video window cannot participate in Compose's cross-fade.
+                    AndroidControlScreen(androidControl)
+                    return@Row
+                }
                 Column(
                     modifier =
                         Modifier
@@ -659,7 +692,7 @@ private fun DesktopAgentApp(
                             .background(Onyx.Background)
                             .padding(horizontal = contentPadding, vertical = 24.dp),
                 ) {
-                    PageHeader(selectedSection, state)
+                    PageHeader(selectedSection)
                     Spacer(Modifier.height(20.dp))
                     AnimatedContent(
                         targetState = selectedSection,
@@ -692,6 +725,10 @@ private fun DesktopAgentApp(
                                 )
                             }
 
+                            DesktopSection.Android -> {
+                                Unit
+                            }
+
                             DesktopSection.Activity -> {
                                 ActivityScreen(
                                     state = state,
@@ -710,6 +747,8 @@ private fun DesktopAgentApp(
                                     setClipboardSync = setClipboardSync,
                                     setAutostart = setAutostart,
                                     configureRelay = configureRelay,
+                                    setRelayPaused = setRelayPaused,
+                                    retryRelay = retryRelay,
                                     clearRelay = clearRelay,
                                     rotateRelayIdentity = rotateRelayIdentity,
                                     restoreTrustStoreFromBackup = restoreTrustStoreFromBackup,
@@ -848,6 +887,7 @@ private fun DeviceActionToast(
 @Composable
 private fun StandalonePairingApproval(
     request: DesktopPairingRequest,
+    approving: Boolean,
     approve: (String) -> Unit,
     reject: (String) -> Unit,
 ) {
@@ -891,12 +931,19 @@ private fun StandalonePairingApproval(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
             ) {
-                PillButton(t("reject"), onClick = { reject(request.requestId) }, variant = ButtonVariant.Secondary)
-                PillButton(t("approve"), onClick = { approve(request.requestId) }, variant = ButtonVariant.Primary)
+                ApprovalButtons(request, approving, approve, reject)
             }
         }
     }
 }
+
+private val DesktopAgentState.trustIssueKey: String?
+    get() =
+        when {
+            !trustStoreRecoveryRequired -> null
+            trustStoreFailureReason == TrustStoreFailureReason.Acl -> "trust.acl.status"
+            else -> "trust.recovery.status"
+        }
 
 @Composable
 private fun Sidebar(
@@ -905,7 +952,6 @@ private fun Sidebar(
     onSelectSection: (DesktopSection) -> Unit,
     compact: Boolean = false,
 ) {
-    val pendingCount = state.pendingPairingRequests.size + state.pendingRelaySessions.size
     val edgeColor = Onyx.OutlineVariant
     val sidebarWidth by animateDpAsState(if (compact) 76.dp else 216.dp, tween(220))
     Column(
@@ -932,61 +978,42 @@ private fun Sidebar(
         }
         Spacer(Modifier.height(28.dp))
 
-        DesktopSection.entries.forEach { section ->
-            val badge =
-                when (section) {
-                    DesktopSection.Home -> state.pendingPairingRequests.size
-                    DesktopSection.Activity -> state.pendingRelaySessions.size
-                    else -> 0
-                }
-            NavigationItem(
-                section = section,
-                selected = section == selectedSection,
-                badge = badge,
-                compact = compact,
-                onClick = { onSelectSection(section) },
-            )
-            Spacer(Modifier.height(4.dp))
-        }
-
-        Spacer(Modifier.weight(1f))
-        AnimatedVisibility(visible = pendingCount > 0 && !compact, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PulsingDot(color = Onyx.Warning)
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(t("attention"), color = Onyx.Warning, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp)
-                    Text(
-                        tf(if (pendingCount == 1) "request.pending.one" else "request.pending.many", pendingCount),
-                        color = Onyx.OnSurface,
-                        fontSize = 12.sp,
-                    )
-                }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            DesktopSection.entries.forEach { section ->
+                val badge =
+                    when (section) {
+                        DesktopSection.Home -> state.pendingPairingRequests.size
+                        DesktopSection.Activity -> state.pendingRelaySessions.size
+                        else -> 0
+                    }
+                NavigationItem(section, section == selectedSection, badge, { onSelectSection(section) }, compact)
             }
         }
         Row(
-            modifier = Modifier.padding(horizontal = if (compact) 0.dp else 12.dp),
+            modifier = Modifier.padding(horizontal = if (compact) 0.dp else 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (state.pairingServerRunning) PulsingDot(color = Onyx.Primary) else StatusDot(false)
-            if (!compact) {
+            val trustIssue = state.trustIssueKey
+            if (trustIssue != null) {
+                val reason = t(trustIssue)
+                Text(
+                    if (compact) t("log.level.error") else reason,
+                    color = Onyx.Error,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { contentDescription = reason },
+                )
+            } else {
+                StatusDot(state.pairingServerRunning)
+            }
+            if (!compact && trustIssue == null) {
                 Spacer(Modifier.width(10.dp))
-                Column {
-                    Text(
-                        if (state.pairingServerRunning) t("agent.available") else t("agent.starting"),
-                        color = Onyx.OnSurface,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        tf("devices.active", state.authorizedDevices.count { it.revokedAtEpochMillis == null }),
-                        color = Onyx.OnSurfaceVariant,
-                        fontSize = 11.sp,
-                    )
-                }
+                Text(
+                    if (state.pairingServerRunning) t("status.ready") else t("agent.starting"),
+                    color = Onyx.OnSurfaceVariant,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
             }
         }
     }
@@ -1007,7 +1034,7 @@ private fun PulsingDot(
 }
 
 @Composable
-private fun AegisMark(active: Boolean) {
+internal fun AegisMark(active: Boolean) {
     Image(
         painter = painterResource("icons/aegis-app-icon.png"),
         contentDescription = "Aegis",
@@ -1055,8 +1082,10 @@ private fun NavigationItem(
                     .hoverable(interaction)
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(role = Role.Button, onClick = onClick)
-                    .semantics { this.selected = selected }
-                    .padding(horizontal = if (compact) 0.dp else 10.dp),
+                    .semantics {
+                        this.selected = selected
+                        contentDescription = label
+                    }.padding(horizontal = if (compact) 0.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (compact) Arrangement.Center else Arrangement.Start,
         ) {
@@ -1127,6 +1156,11 @@ private fun NavigationStatusGlyph(
 }
 
 @Composable
+internal fun AndroidGlyph(active: Boolean) {
+    NavigationGlyph(DesktopSection.Android, active)
+}
+
+@Composable
 private fun NavigationGlyph(
     section: DesktopSection,
     selected: Boolean,
@@ -1191,6 +1225,17 @@ private fun NavigationGlyph(
                 )
             }
 
+            DesktopSection.Android -> {
+                drawRoundRect(
+                    color,
+                    topLeft = Offset(size.width * 0.24f, size.height * 0.07f),
+                    size = Size(size.width * 0.52f, size.height * 0.86f),
+                    cornerRadius = CornerRadius(2.dp.toPx()),
+                    style = stroke,
+                )
+                drawCircle(color, 1.dp.toPx(), Offset(size.width / 2, size.height * 0.77f))
+            }
+
             DesktopSection.Activity -> {
                 val path =
                     Path().apply {
@@ -1227,29 +1272,10 @@ private fun NavigationGlyph(
 }
 
 @Composable
-private fun PageHeader(
-    section: DesktopSection,
-    state: DesktopAgentState,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(t("section.${section.key}.title"), color = Onyx.OnSurface, style = MaterialTheme.typography.h5, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(3.dp))
-            Text(t("section.${section.key}.subtitle"), color = Onyx.OnSurfaceVariant, style = MaterialTheme.typography.body2, textAlign = TextAlign.Center)
-        }
-        val pendingCount = desktopHomePairingUi(state).pendingBadgeCount
-        if (pendingCount > 0) {
-            StatusChip(tf(if (pendingCount == 1) "status.pending.one" else "status.pending.many", pendingCount), StatusTone.Warning)
-        } else {
-            StatusChip(
-                if (state.pairingServerRunning) t("status.ready") else t("status.starting"),
-                if (state.pairingServerRunning) StatusTone.Positive else StatusTone.Neutral,
-            )
-        }
+private fun PageHeader(section: DesktopSection) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(t("section.${section.key}.title"), color = Onyx.OnSurface, style = MaterialTheme.typography.h5)
+        Text(t("section.${section.key}.subtitle"), color = Onyx.OnSurfaceVariant, style = MaterialTheme.typography.body2)
     }
 }
 
@@ -1272,9 +1298,14 @@ private fun HomeScreen(
                 .verticalScroll(homeScrollState),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        state.pairingApprovalError?.let { code ->
+            val detail = if (code.startsWith("SSH-")) " · $code" else ""
+            AttentionBanner(t("approval.failed") + detail, t("approval.failed.hint"))
+        }
         if (homePairingUi.approvalState == DesktopApprovalUiState.Pending) {
             PendingApprovalsCard(
                 localRequests = state.pendingPairingRequests,
+                approvingIds = state.approvingPairingIds,
                 relayRequests = state.pendingRelaySessions,
                 approve = approve,
                 reject = reject,
@@ -1283,83 +1314,24 @@ private fun HomeScreen(
             )
         }
 
-        HostHealthBanners(state)
-
-        QuickStatusGrid(state)
-
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             if (maxWidth >= 760.dp) {
-                HomePairingSplit(
-                    qr = { PairingQrCard(state, refreshPairingQr, Modifier.fillMaxWidth()) },
-                    overview = { ConnectionOverviewCard(state, Modifier.fillMaxWidth()) },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                    QuickStatusGrid(state)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                        PairingQrCard(state, refreshPairingQr, Modifier.width(372.dp))
+                        ConnectionOverviewCard(state, Modifier.weight(1f).padding(top = 16.dp))
+                    }
+                }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     PairingQrCard(state, refreshPairingQr, Modifier.fillMaxWidth())
-                    Divider(color = Onyx.OutlineVariant)
+                    QuickStatusGrid(state)
                     ConnectionOverviewCard(state, Modifier.fillMaxWidth())
                 }
             }
         }
         Spacer(Modifier.height(4.dp))
-    }
-}
-
-@Composable
-@Suppress("FunctionNaming")
-private fun HomePairingSplit(
-    qr: @Composable () -> Unit,
-    overview: @Composable () -> Unit,
-) {
-    val dividerColor = Onyx.OutlineVariant.copy(alpha = 0.7f)
-    Layout(
-        modifier = Modifier.fillMaxWidth(),
-        content = {
-            Box { qr() }
-            Box(Modifier.width(1.dp).background(dividerColor))
-            Box { overview() }
-        },
-    ) { measurables, constraints ->
-        val qrWidth = 320.dp.roundToPx()
-        val spacing = 28.dp.roundToPx()
-        val dividerWidth = 1.dp.roundToPx()
-        val qrPlaceable =
-            measurables[0].measure(
-                Constraints(
-                    minWidth = qrWidth,
-                    maxWidth = qrWidth,
-                    minHeight = 0,
-                    maxHeight = constraints.maxHeight,
-                ),
-            )
-        val overviewMaxWidth =
-            if (constraints.hasBoundedWidth) {
-                (constraints.maxWidth - qrWidth - spacing * 2 - dividerWidth).coerceAtLeast(0)
-            } else {
-                Constraints.Infinity
-            }
-        val overviewPlaceable =
-            measurables[2].measure(
-                Constraints(
-                    minWidth = if (constraints.hasBoundedWidth) overviewMaxWidth else 0,
-                    maxWidth = overviewMaxWidth,
-                    minHeight = 0,
-                    maxHeight = constraints.maxHeight,
-                ),
-            )
-        val height = maxOf(qrPlaceable.height, overviewPlaceable.height)
-        val dividerPlaceable = measurables[1].measure(Constraints.fixed(dividerWidth, height))
-        val width =
-            if (constraints.hasBoundedWidth) {
-                constraints.maxWidth
-            } else {
-                qrWidth + spacing * 2 + dividerWidth + overviewPlaceable.width
-            }
-        layout(width, height) {
-            qrPlaceable.placeRelative(0, 0)
-            dividerPlaceable.placeRelative(qrWidth + spacing, 0)
-            overviewPlaceable.placeRelative(qrWidth + spacing + dividerWidth + spacing, 0)
-        }
     }
 }
 
@@ -1404,54 +1376,36 @@ private fun PairingQrCard(
     val expiresAt = state.pairingQrExpiresAtEpochMillis
     var now by remember(expiresAt) { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(expiresAt) {
-        while (expiresAt != null) {
+        while (expiresAt != null && now < expiresAt) {
+            delay(minOf(1_000L, expiresAt - now))
             now = System.currentTimeMillis()
-            delay(1_000L)
         }
     }
     val remainingSeconds = expiresAt?.let { ((it - now + 999L) / 1_000L).coerceAtLeast(0L) }
-    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        modifier = modifier.background(Onyx.Sidebar, RoundedCornerShape(16.dp)).padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Text(t("pair.title"), color = Onyx.OnSurface, style = MaterialTheme.typography.h6, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            t("pair.body"),
-            color = Onyx.OnSurfaceVariant,
-            style = MaterialTheme.typography.body2,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(20.dp))
-        Box(modifier = Modifier.widthIn(max = QR_DISPLAY_MAX + 20.dp)) {
-            QrCode(state.pairingQrPayload)
-        }
-        Spacer(Modifier.height(16.dp))
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (state.pairingServerRunning) PulsingDot(Onyx.Primary) else StatusDot(false)
-                Text(
-                    if (state.pairingServerRunning) t("pair.qr.ready") else t("pair.qr.preparing"),
-                    color = Onyx.OnSurface,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            remainingSeconds?.let { seconds ->
-                Text(
-                    if (seconds > 0) tf("pair.qr.expires", seconds) else t("pair.qr.expired"),
-                    color = if (seconds > 10) Onyx.Muted else Onyx.Warning,
-                    fontSize = 11.sp,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            PillButton(
-                text = if (state.pairingQrRefreshing) t("pair.qr.refreshing") else t("pair.qr.refresh"),
-                onClick = refreshPairingQr,
-                variant = ButtonVariant.Secondary,
-                enabled = state.pairingServerRunning && !state.pairingQrRefreshing,
-                modifier = Modifier.fillMaxWidth(),
+        Spacer(Modifier.height(8.dp))
+        QrCode(state.pairingQrPayload)
+        remainingSeconds?.let { seconds ->
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (seconds > 0) tf("pair.qr.expires", seconds) else t("pair.qr.expired"),
+                color = if (seconds > 10) Onyx.OnSurfaceVariant else Onyx.Warning,
+                style = MaterialTheme.typography.caption,
+                textAlign = TextAlign.Center,
             )
         }
+        Spacer(Modifier.height(10.dp))
+        PillButton(
+            text = if (state.pairingQrRefreshing) t("pair.qr.refreshing") else t("pair.qr.refresh"),
+            onClick = refreshPairingQr,
+            variant = ButtonVariant.Secondary,
+            enabled = state.pairingServerRunning && !state.pairingQrRefreshing,
+            modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth(),
+        )
     }
 }
 
@@ -1461,38 +1415,21 @@ private fun ConnectionOverviewCard(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(t("computer.title"), color = Onyx.OnSurface, style = MaterialTheme.typography.h6)
-                Text(t("computer.local_details"), color = Onyx.OnSurfaceVariant, style = MaterialTheme.typography.body2)
-            }
-            StatusChip(
-                if (state.pairingServerRunning) t("status.online") else t("status.starting"),
-                if (state.pairingServerRunning) StatusTone.Positive else StatusTone.Neutral,
-            )
+        Text(t("computer.title"), color = Onyx.OnSurface, style = MaterialTheme.typography.h6)
+        Spacer(Modifier.height(16.dp))
+        state.tailscaleHost?.let {
+            DataField(t("direct.tailscale.address"), it, monospace = true, copyable = true)
+            Divider(color = Onyx.OutlineVariant.copy(alpha = 0.7f), modifier = Modifier.padding(vertical = 12.dp))
         }
-        Spacer(Modifier.height(20.dp))
-        DataField(t("field.local_address"), state.pairingUrl ?: t("field.detecting_network"), monospace = true, copyable = state.pairingUrl != null)
-        Divider(color = Onyx.OutlineVariant.copy(alpha = 0.7f), modifier = Modifier.padding(vertical = 12.dp))
-        DataField(t("field.backup_code"), state.pairingCode ?: "······", monospace = true, copyable = state.pairingCode != null, emphasis = true)
-        Divider(color = Onyx.OutlineVariant.copy(alpha = 0.7f), modifier = Modifier.padding(vertical = 12.dp))
         DataField(t("field.agent_identity"), state.agentFingerprint ?: t("field.generating_identity"), monospace = true)
-        Spacer(Modifier.height(20.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.width(2.dp).height(40.dp).background(Onyx.Primary.copy(alpha = 0.7f), CircleShape))
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(t("approval.visible"), color = Onyx.Primary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Text(
-                    t("approval.visible.body"),
-                    color = Onyx.OnSurfaceVariant,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                )
-            }
+        Divider(color = Onyx.OutlineVariant.copy(alpha = 0.7f), modifier = Modifier.padding(vertical = 16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatusDot(true)
+            Text(t("approval.visible"), color = Onyx.Primary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
+        Spacer(Modifier.height(4.dp))
+        Text(t("approval.visible.body"), color = Onyx.OnSurfaceVariant, style = MaterialTheme.typography.body2)
+        HostHealthBanners(state)
     }
 }
 
@@ -1504,105 +1441,56 @@ private fun QuickStatusGrid(state: DesktopAgentState) {
                 MetricIconKind.Devices,
                 t("metric.devices"),
                 state.authorizedDevices.count { it.revokedAtEpochMillis == null }.toString(),
-                t("metric.active_access"),
             ),
             MetricSpec(
                 MetricIconKind.Capture,
                 t("metric.capture"),
                 capabilityLabel(state.captureCapability),
-                t("metric.system_capability"),
                 tone = capabilityTone(state.captureCapability),
             ),
             MetricSpec(
                 MetricIconKind.Input,
                 t("metric.remote_input"),
                 if (state.remoteInputEnabled) t("metric.allowed") else t("metric.paused"),
-                t("metric.safety_switch"),
                 tone = if (state.remoteInputEnabled) StatusTone.Positive else StatusTone.Warning,
             ),
             MetricSpec(
                 MetricIconKind.Relay,
                 t("metric.relay"),
-                if (state.openSshAvailable) t("metric.connected") else t("metric.disconnected"),
-                t("metric.outside_lan"),
+                when {
+                    state.openSshAvailable -> t("metric.connected")
+                    !state.pairingServerRunning -> t("status.checking")
+                    else -> t("metric.disconnected")
+                },
                 tone = if (state.openSshAvailable) StatusTone.Positive else StatusTone.Neutral,
             ),
         )
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Divider(color = Onyx.OutlineVariant.copy(alpha = 0.7f))
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val columns = if (maxWidth >= 760.dp) 4 else 2
-            metrics.chunked(columns).forEachIndexed { rowIndex, rowMetrics ->
-                if (rowIndex > 0) Divider(color = Onyx.OutlineVariant.copy(alpha = 0.7f))
-                MetricRow(rowMetrics)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns =
+            when {
+                maxWidth >= 760.dp -> 4
+                maxWidth >= 340.dp -> 2
+                else -> 1
             }
-        }
-        Divider(color = Onyx.OutlineVariant.copy(alpha = 0.7f))
-    }
-}
-
-@Composable
-@Suppress("FunctionNaming")
-private fun MetricRow(metrics: List<MetricSpec>) {
-    val dividerColor = Onyx.OutlineVariant.copy(alpha = 0.7f)
-    Layout(
-        modifier = Modifier.fillMaxWidth(),
-        content = {
-            metrics.forEach { metric -> MetricTile(metric) }
-            repeat(metrics.size - 1) {
-                Box(Modifier.width(1.dp).padding(vertical = 14.dp).background(dividerColor))
-            }
-        },
-    ) { measurables, constraints ->
-        val tileCount = metrics.size
-        val dividerCount = (tileCount - 1).coerceAtLeast(0)
-        val dividerWidth = 1.dp.roundToPx()
-        val tileMeasurables = measurables.take(tileCount)
-        val dividerMeasurables = measurables.drop(tileCount)
-        val availableWidth =
-            if (constraints.hasBoundedWidth) {
-                (constraints.maxWidth - dividerCount * dividerWidth).coerceAtLeast(0)
-            } else {
-                Constraints.Infinity
-            }
-        val tileWidth = if (availableWidth == Constraints.Infinity || tileCount == 0) 0 else availableWidth / tileCount
-        val tilePlaceables =
-            tileMeasurables.mapIndexed { index, measurable ->
-                val width =
-                    if (availableWidth == Constraints.Infinity || index < tileCount - 1) {
-                        tileWidth
-                    } else {
-                        availableWidth - tileWidth * (tileCount - 1)
+        val line = Onyx.OutlineVariant.copy(alpha = 0.7f)
+        Column {
+            Divider(color = line)
+            metrics.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                    row.forEachIndexed { index, metric ->
+                        if (index > 0) {
+                            Box(
+                                Modifier
+                                    .fillMaxHeight()
+                                    .padding(vertical = 12.dp)
+                                    .width(1.dp)
+                                    .background(line),
+                            )
+                        }
+                        MetricTile(metric, Modifier.weight(1f))
                     }
-                measurable.measure(
-                    Constraints(
-                        minWidth = width,
-                        maxWidth = width,
-                        minHeight = 0,
-                        maxHeight = constraints.maxHeight,
-                    ),
-                )
-            }
-        val height = tilePlaceables.maxOfOrNull { it.height } ?: 0
-        val dividerPlaceables =
-            dividerMeasurables.map { measurable ->
-                measurable.measure(Constraints.fixed(dividerWidth, height))
-            }
-        val width =
-            if (constraints.hasBoundedWidth) {
-                constraints.maxWidth
-            } else {
-                tileWidth * tileCount + dividerWidth * dividerCount
-            }
-        layout(width, height) {
-            var x = 0
-            tilePlaceables.forEachIndexed { index, placeable ->
-                placeable.placeRelative(x, 0)
-                x += placeable.width
-                if (index < dividerPlaceables.size) {
-                    dividerPlaceables[index].placeRelative(x, 0)
-                    x += dividerPlaceables[index].width
                 }
+                Divider(color = line)
             }
         }
     }
@@ -1612,7 +1500,6 @@ private data class MetricSpec(
     val icon: MetricIconKind,
     val label: String,
     val value: String,
-    val supporting: String,
     val tone: StatusTone? = null,
 )
 
@@ -1631,25 +1518,20 @@ private fun MetricTile(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.Top,
+        modifier = modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.padding(top = 3.dp)) { MetricIcon(metric.icon) }
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(metric.label.uppercase(), color = Onyx.Muted, fontSize = 10.sp, letterSpacing = 0.8.sp, fontWeight = FontWeight.Medium)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                metric.tone?.let { tone -> Box(Modifier.size(7.dp).background(tone.color, CircleShape)) }
-                Text(
-                    metric.value,
-                    color = Onyx.OnSurface,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(metric.supporting, color = Onyx.Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(metric.label, color = Onyx.OnSurfaceVariant, fontSize = 12.sp, lineHeight = 16.sp)
+            Text(
+                metric.value,
+                color = metric.tone?.color ?: Onyx.OnSurface,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
@@ -1692,6 +1574,7 @@ private fun MetricIcon(kind: MetricIconKind) {
 @Composable
 private fun PendingApprovalsCard(
     localRequests: List<DesktopPairingRequest>,
+    approvingIds: Set<String>,
     relayRequests: List<DesktopRelaySessionRequest>,
     approve: (String) -> Unit,
     reject: (String) -> Unit,
@@ -1722,7 +1605,7 @@ private fun PendingApprovalsCard(
             }
             localRequests.forEachIndexed { index, request ->
                 if (index > 0) Divider(color = Onyx.Primary.copy(alpha = 0.18f))
-                LocalApprovalRow(request, approve, reject)
+                LocalApprovalRow(request, request.requestId in approvingIds, approve, reject)
             }
             relayRequests.forEachIndexed { index, request ->
                 if (localRequests.isNotEmpty() || index > 0) Divider(color = Onyx.Primary.copy(alpha = 0.18f))
@@ -1733,8 +1616,27 @@ private fun PendingApprovalsCard(
 }
 
 @Composable
+private fun ApprovalButtons(
+    request: DesktopPairingRequest,
+    approving: Boolean,
+    approve: (String) -> Unit,
+    reject: (String) -> Unit,
+) {
+    if (approving) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Onyx.Primary, strokeWidth = 2.dp)
+            Text(t("approval.saving"), color = Onyx.Primary, fontSize = 14.sp)
+        }
+    } else {
+        PillButton(t("reject"), onClick = { reject(request.requestId) }, variant = ButtonVariant.Secondary)
+        PillButton(t("approve"), onClick = { approve(request.requestId) }, variant = ButtonVariant.Primary)
+    }
+}
+
+@Composable
 private fun LocalApprovalRow(
     request: DesktopPairingRequest,
+    approving: Boolean,
     approve: (String) -> Unit,
     reject: (String) -> Unit,
 ) {
@@ -1760,8 +1662,7 @@ private fun LocalApprovalRow(
             }
             Spacer(Modifier.width(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PillButton(t("reject"), onClick = { reject(request.requestId) }, variant = ButtonVariant.Secondary)
-                PillButton(t("approve"), onClick = { approve(request.requestId) }, variant = ButtonVariant.Primary)
+                ApprovalButtons(request, approving, approve, reject)
             }
         }
     }
@@ -2080,6 +1981,7 @@ private fun ActivityScreen(
             item(key = "approvals") {
                 PendingApprovalsCard(
                     localRequests = state.pendingPairingRequests,
+                    approvingIds = state.approvingPairingIds,
                     relayRequests = state.pendingRelaySessions,
                     approve = approve,
                     reject = reject,
@@ -2127,6 +2029,7 @@ private fun LogRow(
     last: Boolean,
 ) {
     val language = LocalDesktopLanguage.current.resolved()
+    val aclFailure = log.eventCode == AgentLogEventCode.TrustStoreUnavailable && log.context["reason"] == TrustStoreFailureReason.Acl.name
     val tone =
         when (log.level.lowercase()) {
             "error" -> StatusTone.Danger
@@ -2152,7 +2055,7 @@ private fun LogRow(
             Column(Modifier.weight(1f)) {
                 SelectionContainer {
                     Text(
-                        log.localizedMessage(language.persistedValue),
+                        if (aclFailure) t("trust.acl.title") else log.localizedMessage(language.persistedValue),
                         color = Onyx.OnSurface,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
@@ -2187,6 +2090,8 @@ private fun SettingsScreen(
     setClipboardSync: (Boolean) -> Unit,
     setAutostart: (Boolean) -> Unit,
     configureRelay: (String, String) -> Unit,
+    setRelayPaused: (Boolean) -> Unit,
+    retryRelay: () -> Unit,
     clearRelay: () -> Unit,
     rotateRelayIdentity: () -> Unit,
     restoreTrustStoreFromBackup: (String) -> Unit,
@@ -2206,7 +2111,8 @@ private fun SettingsScreen(
     var connectionDetailsVisible by remember { mutableStateOf(false) }
     var identityRotationConfirmationVisible by remember { mutableStateOf(false) }
     var trustStoreBackupPath by remember { mutableStateOf("") }
-    var trustStoreResetConfirmationVisible by remember { mutableStateOf(false) }
+    val permissionsIssue = state.trustStoreFailureReason == TrustStoreFailureReason.Acl
+    var trustStoreResetConfirmationVisible by remember(state.trustStoreFailureReason) { mutableStateOf(false) }
     val ufwManager = remember { LinuxUfwOnboardingManager() }
     val ufwScope = rememberCoroutineScope()
     var ufwInspection by remember { mutableStateOf<LinuxUfwInspection?>(null) }
@@ -2223,7 +2129,6 @@ private fun SettingsScreen(
                 add("settings.nav.access")
                 add("settings.nav.privacy")
                 if (isLinux) add("settings.nav.firewall")
-                add("settings.nav.ssh")
                 add("settings.nav.capabilities")
                 if (state.monitors.isNotEmpty()) add("settings.nav.displays")
                 add("settings.nav.app")
@@ -2266,10 +2171,15 @@ private fun SettingsScreen(
             ) {
                 if (state.trustStoreRecoveryRequired) {
                     SectionCard(modifier = Modifier.fillMaxWidth(), contentPadding = 18.dp) {
-                        Text(t("trust.recovery.title"), color = Onyx.Error, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            t(if (permissionsIssue) "trust.acl.title" else "trust.recovery.title"),
+                            color = Onyx.Error,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            t("trust.recovery.body"),
+                            t(if (permissionsIssue) "trust.acl.body" else "trust.recovery.body"),
                             color = Onyx.OnSurfaceVariant,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
@@ -2290,11 +2200,13 @@ private fun SettingsScreen(
                                 variant = ButtonVariant.Primary,
                                 enabled = trustStoreBackupPath.isNotBlank(),
                             )
-                            PillButton(
-                                text = t("trust.recovery.reset"),
-                                onClick = { trustStoreResetConfirmationVisible = true },
-                                variant = ButtonVariant.Danger,
-                            )
+                            if (!permissionsIssue) {
+                                PillButton(
+                                    text = t("trust.recovery.reset"),
+                                    onClick = { trustStoreResetConfirmationVisible = true },
+                                    variant = ButtonVariant.Danger,
+                                )
+                            }
                         }
                     }
                 }
@@ -2334,8 +2246,14 @@ private fun SettingsScreen(
                 }
                 Column(Modifier.fillMaxWidth().settingsSectionAnchor("settings.nav.access", sectionOffsets)) {
                     DirectAccessGuideCard(state)
-                    TextButton(onClick = { connectionDetailsVisible = !connectionDetailsVisible }) {
-                        Text(t("direct.diagnostics"), color = Onyx.OnSurfaceVariant)
+                    SectionCard(Modifier.fillMaxWidth(), contentPadding = 18.dp) {
+                        NetworkSettings(
+                            state = state,
+                            expanded = connectionDetailsVisible,
+                            toggleDetails = { connectionDetailsVisible = !connectionDetailsVisible },
+                            setPaused = setRelayPaused,
+                            retry = retryRelay,
+                        )
                     }
                 }
                 if (connectionDetailsVisible) {
@@ -2368,7 +2286,7 @@ private fun SettingsScreen(
                             PermissionChoice(
                                 t("settings.remote.title"),
                                 state.remoteAccessEnabled,
-                                enabled = state.relayUrl != null && !state.relayConfigurationBusy,
+                                enabled = state.relayUrl != null && !state.relayConfigurationBusy && !state.relayPaused,
                                 change = setRemoteAccess,
                             )
                             state.localizedRelayConfigurationMessage(languageTag)?.let { message ->
@@ -2416,7 +2334,8 @@ private fun SettingsScreen(
                                     )
                                 }
                             }
-                            if (state.relayConnected || state.relayConfigurationMessageCode == RelayConfigurationMessageCode.IdentityRotationPending) {
+                            val pendingRotation = state.relayConfigurationMessageCode == RelayConfigurationMessageCode.IdentityRotationPending
+                            if (!state.relayPaused && (state.relayConnected || pendingRotation)) {
                                 PillButton(
                                     text = t("settings.relay.rotate_identity"),
                                     onClick = { identityRotationConfirmationVisible = true },
@@ -2527,8 +2446,6 @@ private fun SettingsScreen(
                         }
                     }
                 }
-
-                ManualConnectionCard(state, modifier = Modifier.settingsSectionAnchor("settings.nav.ssh", sectionOffsets))
 
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth().settingsSectionAnchor("settings.nav.capabilities", sectionOffsets)) {
                     if (maxWidth >= 720.dp) {
@@ -2734,47 +2651,6 @@ private fun SettingsNavigationRail(
 }
 
 @Composable
-private fun ManualConnectionCard(
-    state: DesktopAgentState,
-    modifier: Modifier = Modifier,
-) {
-    SectionCard(modifier = modifier.fillMaxWidth(), contentPadding = 18.dp) {
-        Text(t("manual.title"), color = Onyx.OnSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(4.dp))
-        Text(t("manual.body"), color = Onyx.OnSurfaceVariant, fontSize = 12.sp, lineHeight = 18.sp)
-        Spacer(Modifier.height(16.dp))
-        ManualConnectionDataField(t("manual.host"), state.manualConnectionInfo.lanHost)
-        Divider(color = Onyx.OutlineVariant, modifier = Modifier.padding(vertical = 12.dp))
-        ManualConnectionDataField(t("manual.username"), state.manualConnectionInfo.localUsername)
-        Divider(color = Onyx.OutlineVariant, modifier = Modifier.padding(vertical = 12.dp))
-        ManualConnectionDataField(t("manual.fingerprint"), state.manualConnectionInfo.sshHostKeyFingerprint)
-        state.manualConnectionInfo.sshHostKeyAlgorithm?.takeIf { it.isNotBlank() }?.let { algorithm ->
-            Spacer(Modifier.height(7.dp))
-            DataField(t("manual.algorithm"), algorithm, monospace = true)
-        }
-        Spacer(Modifier.height(14.dp))
-        Surface(color = Onyx.WarningContainer.copy(alpha = 0.72f), shape = RoundedCornerShape(10.dp)) {
-            Text(t("manual.credential"), color = Onyx.Warning, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(12.dp))
-        }
-    }
-}
-
-@Composable
-private fun ManualConnectionDataField(
-    label: String,
-    data: ManualConnectionValue,
-) {
-    val displayValue =
-        when (data.status) {
-            ManualConnectionValueStatus.Available -> data.value?.takeIf { it.isNotBlank() } ?: t("manual.unavailable")
-            ManualConnectionValueStatus.PermissionRequired -> t("manual.permission")
-            ManualConnectionValueStatus.Error -> t("manual.error")
-            ManualConnectionValueStatus.NotAvailable -> t("manual.unavailable")
-        }
-    DataField(label, displayValue, monospace = true)
-}
-
-@Composable
 private fun RelayGuideCard() {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -2796,22 +2672,15 @@ private fun RelayGuideCard() {
 @Composable
 private fun LanguageChoice(
     label: String,
-    selected: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit,
 ) {
-    Button(
-        onClick = onClick,
-        shape = CircleShape,
-        colors =
-            ButtonDefaults.buttonColors(
-                backgroundColor = if (selected) Onyx.PrimaryContainer else Onyx.ContainerHigh,
-                contentColor = if (selected) Onyx.OnPrimaryContainer else Onyx.OnSurfaceVariant,
-            ),
-        elevation = ButtonDefaults.elevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
-        modifier = Modifier.heightIn(min = 40.dp),
-    ) {
-        Text(label, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-    }
+    PillButton(
+        label,
+        onClick,
+        if (isSelected) ButtonVariant.Primary else ButtonVariant.Secondary,
+        modifier = Modifier.semantics { selected = isSelected },
+    )
 }
 
 @Composable
@@ -2986,7 +2855,7 @@ private fun RelayDetailsCard(
                 modifier = Modifier.weight(1f),
             )
             StatusChip(
-                if (state.relayConnected) t("relay.connected") else t("relay.not_connected"),
+                t(relayStatusKey(state)),
                 if (state.relayConnected) StatusTone.Positive else StatusTone.Neutral,
             )
         }
@@ -3059,7 +2928,6 @@ private fun DataField(
     value: String,
     monospace: Boolean = false,
     copyable: Boolean = false,
-    emphasis: Boolean = false,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -3068,10 +2936,8 @@ private fun DataField(
                 Text(
                     value,
                     color = Onyx.OnSurface,
-                    fontSize = if (emphasis) 18.sp else 12.sp,
-                    lineHeight = if (emphasis) 24.sp else 18.sp,
-                    letterSpacing = if (emphasis) 2.sp else 0.sp,
-                    fontWeight = if (emphasis) FontWeight.SemiBold else FontWeight.Normal,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
                     fontFamily = if (monospace) FontFamily.Monospace else FontFamily.SansSerif,
                 )
             }
@@ -3082,45 +2948,27 @@ private fun DataField(
 
 @Composable
 private fun CopyButton(value: String) {
-    var copiedAt by remember { mutableStateOf(0L) }
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copiedAt) {
-        if (copiedAt > 0L) {
-            copied = true
-            delay(1_600L)
-            copied = false
+    var feedback by remember(value) { mutableStateOf<String?>(null) }
+    LaunchedEffect(feedback, value) {
+        if (feedback != null) {
+            delay(1_600)
+            feedback = null
         }
     }
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val background by animateColorAsState(
-        when {
-            copied -> Onyx.PrimaryContainer.copy(alpha = 0.35f)
-            hovered -> Onyx.ContainerHigh
-            else -> Color.Transparent
+    PillButton(
+        text = t(feedback ?: "action.copy"),
+        onClick = {
+            feedback =
+                runCatching { Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(value), null) }
+                    .fold({ "action.copied" }, { "action.copy_failed" })
         },
-        tween(140),
+        variant =
+            when (feedback) {
+                "action.copied" -> ButtonVariant.Primary
+                "action.copy_failed" -> ButtonVariant.Danger
+                else -> ButtonVariant.Secondary
+            },
     )
-    Box(
-        modifier =
-            Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(background)
-                .border(1.dp, Onyx.OutlineVariant.copy(alpha = if (hovered || copied) 0.9f else 0.5f), RoundedCornerShape(999.dp))
-                .hoverable(interaction)
-                .pointerHoverIcon(PointerIcon.Hand)
-                .clickable {
-                    copyToSystemClipboard(value)
-                    copiedAt = System.currentTimeMillis()
-                }.padding(horizontal = 12.dp, vertical = 6.dp),
-    ) {
-        Text(
-            if (copied) t("action.copied") else t("action.copy"),
-            color = if (copied) Onyx.Primary else Onyx.OnSurfaceVariant,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-        )
-    }
 }
 
 @Composable
@@ -3149,40 +2997,53 @@ private fun EmptyState(
 }
 
 @Composable
-private fun PillButton(
+internal fun PillButton(
     text: String,
     onClick: () -> Unit,
     variant: ButtonVariant,
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val hovered by interaction.collectIsHoveredAsState()
     val background =
         when (variant) {
-            ButtonVariant.Primary -> Onyx.PrimaryContainer
+            ButtonVariant.Primary -> Onyx.Primary
             ButtonVariant.Secondary -> Onyx.ContainerHigh
-            ButtonVariant.Danger -> Onyx.ErrorContainer.copy(alpha = 0.70f)
+            ButtonVariant.Danger -> Onyx.ErrorContainer
         }
     val foreground =
         when (variant) {
-            ButtonVariant.Primary -> Onyx.OnPrimaryContainer
+            ButtonVariant.Primary -> Onyx.OnPrimary
             ButtonVariant.Secondary -> Onyx.OnSurface
             ButtonVariant.Danger -> Onyx.Error
+        }
+    val outline =
+        when {
+            !enabled -> null
+            focused -> BorderStroke(2.dp, foreground)
+            hovered -> BorderStroke(1.dp, foreground)
+            variant == ButtonVariant.Secondary -> BorderStroke(1.dp, Onyx.OutlineVariant)
+            else -> null
         }
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.heightIn(min = 44.dp),
+        modifier = modifier.heightIn(min = 44.dp).pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
         shape = CircleShape,
+        interactionSource = interaction,
+        border = outline,
         colors =
             ButtonDefaults.buttonColors(
                 backgroundColor = background,
                 contentColor = foreground,
-                disabledBackgroundColor = Onyx.ContainerHigh.copy(alpha = 0.5f),
-                disabledContentColor = Onyx.Disabled,
+                disabledBackgroundColor = Onyx.ContainerLow,
+                disabledContentColor = Onyx.Muted,
             ),
-        elevation = ButtonDefaults.elevation(defaultElevation = 0.dp, pressedElevation = 0.dp, disabledElevation = 0.dp),
+        elevation = null,
     ) {
-        Text(text, color = if (enabled) foreground else Onyx.Disabled, fontSize = 13.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+        Text(text, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
     }
 }
 
@@ -3194,17 +3055,19 @@ private fun StatusChip(
     Box(
         modifier =
             Modifier
-                .background(tone.background, RoundedCornerShape(999.dp))
+                .background(tone.background, CircleShape)
                 .heightIn(min = 28.dp)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 11.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
             color = tone.color,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )
     }
@@ -3223,16 +3086,19 @@ private fun StatusDot(active: Boolean) {
 @Composable
 private fun QrCode(payload: String?) {
     val qrDescription = t("qr.description")
-    val density = LocalDensity.current.density
-    val encodePx = (QR_DISPLAY_MAX.value * density).toInt().coerceAtLeast(160)
     val qrImage =
-        remember(payload, encodePx) {
-            payload?.takeIf(String::isNotBlank)?.let { encodeQrImage(it, encodePx) }
+        remember(payload) {
+            payload?.takeIf(String::isNotBlank)?.let(::encodeQrImage)
+        }
+    val outerSize =
+        with(LocalDensity.current) {
+            val side = if (qrImage == null) 236.dp.roundToPx() else qrPixelSide(qrImage.width, 236.dp.roundToPx(), 320.dp.roundToPx())
+            (side + 2 * 10.dp.roundToPx()).toDp()
         }
     Box(
         modifier =
             Modifier
-                .widthIn(max = QR_DISPLAY_MAX + 20.dp)
+                .widthIn(max = outerSize)
                 .fillMaxWidth()
                 .aspectRatio(1f),
         contentAlignment = Alignment.Center,
@@ -3293,7 +3159,16 @@ private fun QrCode(payload: String?) {
     }
 }
 
-private val QR_DISPLAY_MAX = 236.dp
+// Avoid fractional modules. A one-pixel variation along a finder pattern can
+// prevent scanners from locating the code, especially at 125% Windows scaling.
+internal fun qrPixelSide(
+    modules: Int,
+    preferred: Int,
+    available: Int,
+): Int {
+    val scale = (preferred.toFloat() / modules).roundToInt().coerceAtLeast(2)
+    return modules * scale.coerceAtMost((available / modules).coerceAtLeast(1))
+}
 
 private fun encodeQrMatrix(payload: String): BitMatrix =
     QRCodeWriter().encode(
@@ -3307,40 +3182,17 @@ private fun encodeQrMatrix(payload: String): BitMatrix =
         ),
     )
 
-private fun encodeQrImage(
-    payload: String,
-    targetPixels: Int,
-): ImageBitmap {
+// One pixel per module. The nearest-neighbour renderer scales it once at display time,
+// keeping the quiet zone intact without encoding the payload again on every zoom change.
+internal fun encodeQrImage(payload: String): ImageBitmap {
     val matrix = encodeQrMatrix(payload)
-    val module = (targetPixels / matrix.width).coerceAtLeast(2)
-    val width = matrix.width * module
-    val height = matrix.height * module
-    val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
-    val black = 0xFF000000.toInt()
-    val white = 0xFFFFFFFF.toInt()
+    val image = BufferedImage(matrix.width, matrix.height, BufferedImage.TYPE_INT_RGB)
+    val row = IntArray(matrix.width)
     for (y in 0 until matrix.height) {
-        for (x in 0 until matrix.width) {
-            val color = if (matrix[x, y]) black else white
-            val left = x * module
-            val top = y * module
-            fillQrModule(image, color, left, top, module)
-        }
+        for (x in row.indices) row[x] = if (matrix[x, y]) 0 else 0xFFFFFF
+        image.setRGB(0, y, row.size, 1, row, 0, row.size)
     }
     return image.toComposeImageBitmap()
-}
-
-private fun fillQrModule(
-    image: BufferedImage,
-    color: Int,
-    left: Int,
-    top: Int,
-    module: Int,
-) {
-    for (dy in 0 until module) {
-        for (dx in 0 until module) {
-            image.setRGB(left + dx, top + dy, color)
-        }
-    }
 }
 
 @Composable
@@ -3392,13 +3244,13 @@ private fun HostHealthBanners(state: DesktopAgentState) {
             ?.capabilities
             ?.get("network-profile")
             ?.cause == "NETWORK_PUBLIC"
-    if (!state.openSshAvailable) {
-        AttentionBanner(t("home.ssh.unavailable.title"), t("home.ssh.unavailable.body"))
+    if (state.pairingServerRunning && !state.openSshAvailable) {
         Spacer(Modifier.height(12.dp))
+        AttentionBanner(t("home.ssh.unavailable.title"), t("home.ssh.unavailable.body"))
     }
     if (publicNetwork) {
-        AttentionBanner(t("home.network.public.title"), t("home.network.public.body"))
         Spacer(Modifier.height(12.dp))
+        AttentionBanner(t("home.network.public.title"), t("home.network.public.body"))
     }
 }
 
@@ -3519,11 +3371,12 @@ private enum class DesktopSection(
 ) {
     Home("home"),
     Devices("devices"),
+    Android("android"),
     Activity("activity"),
     Settings("settings"),
 }
 
-private enum class ButtonVariant {
+internal enum class ButtonVariant {
     Primary,
     Secondary,
     Danger,
@@ -3682,12 +3535,16 @@ private fun DirectAccessGuideCard(state: DesktopAgentState) {
             color = Onyx.OnSurfaceVariant,
             fontSize = 13.sp,
             lineHeight = 21.sp,
-            textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(14.dp))
-        state.manualConnectionInfo.lanHost.value
-            ?.let { DataField(t("direct.local.address"), it, monospace = true) }
+        if (publicGuide) {
+            state.manualConnectionInfo.lanHost.value
+                ?.let { DataField(t("direct.local.address"), it, monospace = true, copyable = true) }
+        } else {
+            state.tailscaleHost?.let { DataField(t("direct.tailscale.address"), it, monospace = true, copyable = true) }
+                ?: Text(t("network.tailscale.missing"), color = Onyx.Warning, fontSize = 13.sp)
+        }
         Spacer(Modifier.height(10.dp))
         Text(
             t("direct.lifecycle"),

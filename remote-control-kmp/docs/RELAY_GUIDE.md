@@ -17,31 +17,25 @@ video.
 
 ## Prueba de desarrollo en Windows
 
-Desde `remote-control-kmp`:
+Desde `remote-control-kmp`, con PowerShell 7.4 y Java 21, inicia el relay
+temporal de desarrollo. Solo escucha en el propio PC y guarda el estado en
+memoria.
 
 ```powershell
 .\gradlew.bat :relay-server:relay-main:test :relay-server:relay-main:installDist
-
-$env:PORT='8080'
-$env:AEGIS_RELAY_DEVELOPMENT_MODE='true'
-$env:AEGIS_RELAY_TOKEN_HMAC_SECRET='base64url:<al-menos-32-bytes-aleatorios>'
-$env:AEGIS_RELAY_ORIGIN='http://192.168.1.20:8080'
-$env:AEGIS_RELAY_STORAGE_PATH="$PWD\data\relay-registry.json"
-$env:AEGIS_RELAY_RATE_LIMIT_STORAGE_PATH="$PWD\data\relay-rate-limits.json"
-.\relay-server\relay-main\build\install\relay-main\bin\relay-main.bat
+$relay = & .\relay-server\scripts\Start-LocalRelay.ps1
+Invoke-RestMethod http://127.0.0.1:18080/health
+Invoke-RestMethod http://127.0.0.1:18080/live
+Invoke-RestMethod http://127.0.0.1:18080/ready
+# Al terminar la prueba
+Stop-Process -InputObject $relay
 ```
 
-No uses el valor de ejemplo del secreto fuera de una prueba. Desde el teléfono,
-`127.0.0.1` apunta al propio Android; usa la IP privada del PC. No abras el
-puerto del router para esta prueba.
-
-Comprobaciones:
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:8080/health
-Invoke-RestMethod http://127.0.0.1:8080/live
-Invoke-RestMethod http://127.0.0.1:8080/ready
-```
+En cada dispositivo, `127.0.0.1` apunta al propio dispositivo. Para compartir
+un relay entre el teléfono y el PC, configura la misma URL HTTPS en ambos,
+con un certificado de confianza y soporte WSS. Los clientes rechazan HTTP
+fuera del bucle local. La conexión directa mediante Tailscale funciona sin
+configurar un relay.
 
 `/metrics` expone métricas Prometheus y no debe publicar secretos.
 

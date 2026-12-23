@@ -1,6 +1,7 @@
 package dev.aegis.remote.desktop.agent
 
 import dev.aegis.remote.core.model.SessionId
+import dev.aegis.remote.core.model.isTailscaleDeviceIpv4
 import dev.aegis.remote.core.pairing.LanAuthorizationStatus
 import dev.aegis.remote.core.pairing.LanRegisterRequest
 import dev.aegis.remote.core.pairing.LanRegisterResponse
@@ -44,6 +45,7 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import io.ktor.websocket.send
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
@@ -178,8 +180,8 @@ class KtorLocalPairingServer(
         }
 
         private suspend fun respondLanRegister(call: ApplicationCall) {
-            val runtime = pairingRuntime
-            if (runtime == null || !serverRunning) {
+            val session = currentPairingSession
+            if (session == null || !serverRunning) {
                 call.respond(
                     HttpStatusCode.ServiceUnavailable,
                     LocalPairingResponse(LocalPairingRequestStatus.Unknown, "QRP-7105: Pairing is unavailable"),
@@ -187,21 +189,13 @@ class KtorLocalPairingServer(
                 return
             }
             val request = runCatching { call.receive<LanRegisterRequest>() }.getOrNull()
-            val session = currentPairingSession
-            val host =
-                if (session != null) {
-                    requestedPairingHost(call.request.local.localHost, session)
-                } else {
-                    runtime.hosts.first()
-                }
-            val port = session?.port ?: this@KtorLocalPairingServer.port
-            val secure = session?.secure ?: true
+            val host = requestedPairingHost(call.request.local.localHost, session)
             call.respond(
                 LanRegisterResponse(
-                    fingerprint = runtime.hostIdentity.publicIdentity.fingerprint,
-                    tlsPin = runtime.agentFingerprint,
-                    port = port,
-                    pairingUrl = localPairingBaseUrl(host, port, secure),
+                    fingerprint = session.hostIdentity.fingerprint,
+                    tlsPin = session.agentFingerprint,
+                    port = session.port,
+                    pairingUrl = localPairingBaseUrl(host, session.port, session.secure),
                     host = host,
                     authorizationStatus = lanAuthorizationStatus(request?.authorizedDeviceId),
                     permissions = request?.authorizedDeviceId?.let { devicePermissionsLookup(it) },
@@ -493,11 +487,36 @@ class KtorLocalPairingServer(
                 ),
             )
             call.respond(
-                status ?: LocalPairingStatusResponse(
+                status?.let { filterWakeDelivery(requestId, it) } ?: LocalPairingStatusResponse(
                     status = LocalPairingRequestStatus.Unknown,
                     message = "Pairing request not found",
                 ),
             )
+        }
+
+        private suspend fun filterWakeDelivery(
+            requestId: String?,
+            status: LocalPairingStatusResponse,
+        ): LocalPairingStatusResponse {
+            val profile = status.profile ?: return status
+            if (profile.wakeOnLanAdapters.isEmpty()) return status
+            // A poll can outlive the approval or its permissions. Never replay adapter details
+            // after expiry, revocation or a denied permission, even from a cached profile.
+            val expiresAt = requestId?.let { requestExpirations[it] }
+            val eligible =
+                status.status == LocalPairingRequestStatus.Approved &&
+                    profile.permissions.wakeOnLan &&
+                    expiresAt != null &&
+                    clock() < expiresAt
+            if (eligible) {
+                val active =
+                    runCatching { devicePermissionsLookup(profile.authorizedDeviceId) }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull()
+                if (active?.wakeOnLan == true) return status
+            }
+            val redacted = profile.copy(permissions = profile.permissions.copy(wakeOnLan = false), wakeOnLanAdapters = emptyList())
+            return status.copy(profile = redacted)
         }
     }
 
@@ -515,14 +534,7 @@ class KtorLocalPairingServer(
                 load(null)
                 setKeyEntry("aegis-local", tlsIdentity.privateKey, keyPassword, arrayOf(tlsIdentity.certificate))
             }
-        val agentFingerprint = tlsIdentity.fingerprint
-        val sessionHosts =
-            advertisedHosts()
-                .map(String::trim)
-                .filter(String::isNotBlank)
-                .distinct()
-                .ifEmpty { listOf("127.0.0.1") }
-        val runtime = PairingRuntime(agentFingerprint, sessionHosts, hostIdentity)
+        val runtime = PairingRuntime(tlsIdentity.fingerprint, hostIdentity)
         pairingRuntime = runtime
         val session = issuePairingSession(runtime).also { currentPairingSession = it }
 
@@ -579,8 +591,11 @@ class KtorLocalPairingServer(
         pairingSessionMutex.withLock {
             val runtime = pairingRuntime ?: error("QRP-7105: The local pairing server is not running")
             val refreshed = issuePairingSession(runtime)
-            currentPairingSession = refreshed
-            pairingChallenges.clear()
+            synchronized(pairingStateLock) {
+                check(serverRunning && pairingRuntime === runtime) { "QRP-7105: The local pairing server stopped" }
+                currentPairingSession = refreshed
+                pairingChallenges.clear()
+            }
             val now = clock()
             usedQrTokenIds.entries.removeIf { now - it.value > USED_QR_TOKEN_RETENTION_MILLIS }
             refreshed
@@ -591,8 +606,8 @@ class KtorLocalPairingServer(
         extraMillis: Long,
     ) {
         synchronized(pairingStateLock) {
-            val current = statuses[requestId] ?: return
-            if (current.status != LocalPairingRequestStatus.Pending) return
+            val current = statuses[requestId]
+            if (current?.status != LocalPairingRequestStatus.Pending && requestId !in dispatchingRequestIds) return
             val holdFor = extraMillis.coerceAtLeast(PAIRING_APPROVAL_TTL_MILLIS)
             requestExpirations[requestId] = clock() + holdFor
         }
@@ -618,7 +633,20 @@ class KtorLocalPairingServer(
         }
     }
 
-    override fun reject(requestId: String) {
+    override fun reject(requestId: String) = rejectWithMessage(requestId, "Rejected on this PC")
+
+    override fun failApproval(
+        requestId: String,
+        failureCode: String,
+    ) {
+        val prefix = if (PAIRING_SSH_ERROR_CODE.matches(failureCode)) "$failureCode: " else ""
+        rejectWithMessage(requestId, "${prefix}Pairing setup failed. Check Aegis on the PC and scan the new QR code.")
+    }
+
+    private fun rejectWithMessage(
+        requestId: String,
+        message: String,
+    ) {
         synchronized(pairingStateLock) {
             val expiration = requestExpirations[requestId] ?: return
             val current = statuses[requestId]
@@ -632,7 +660,7 @@ class KtorLocalPairingServer(
                 } else {
                     LocalPairingStatusResponse(
                         status = LocalPairingRequestStatus.Rejected,
-                        message = "Rejected on this PC",
+                        message = message,
                     )
                 }
         }
@@ -699,12 +727,19 @@ class KtorLocalPairingServer(
     }
 
     private suspend fun issuePairingSession(runtime: PairingRuntime): LocalPairingSession {
+        // Refresh the signed addresses when a VPN connects or Wi-Fi changes, without rebinding the server.
+        val hosts =
+            advertisedHosts()
+                .map(String::trim)
+                .filter(String::isNotBlank)
+                .distinct()
+                .ifEmpty { listOf("127.0.0.1") }
         val pairingCode = codeGenerator.generate()
         val pairingSecret = authenticator.issueToken()
         val issuedAt = clock()
         val expiresAt = issuedAt + QR_TOKEN_TTL_MILLIS
         val tokenId = authenticator.issueToken()
-        val pairingUrls = runtime.hosts.map { localPairingBaseUrl(it, port, secure = true) }
+        val pairingUrls = hosts.map { localPairingBaseUrl(it, port, secure = true) }
         val unsignedQr =
             LocalPairingQrPayload(
                 version = 3,
@@ -723,7 +758,7 @@ class KtorLocalPairingServer(
                 runtime.hostIdentity.sign(localPairingQrSignaturePayload(unsignedQr)),
             )
         return LocalPairingSession(
-            host = runtime.hosts.first(),
+            host = hosts.first(),
             port = port,
             pairingCode = pairingCode,
             agentFingerprint = runtime.agentFingerprint,
@@ -733,7 +768,7 @@ class KtorLocalPairingServer(
             expiresAtEpochMillis = expiresAt,
             hostIdentity = runtime.hostIdentity.publicIdentity,
             hostSignature = hostSignature,
-            alternativeHosts = runtime.hosts.drop(1),
+            alternativeHosts = hosts.drop(1),
         )
     }
 
@@ -767,7 +802,6 @@ class KtorLocalPairingServer(
 
     private data class PairingRuntime(
         val agentFingerprint: String,
-        val hosts: List<String>,
         val hostIdentity: LocalDeviceIdentity,
     )
 
@@ -860,10 +894,21 @@ internal fun selectAdvertisedHosts(candidates: List<LocalAddressCandidate>): Lis
                     .thenBy { it.address },
             ).toList()
     val ipv4 = ranked.filter { it.ipv4 }
-    return (if (ipv4.isNotEmpty()) ipv4 else ranked)
-        .take(MAX_ADVERTISED_HOSTS)
-        .map(LocalAddressCandidate::address)
+    if (ipv4.isEmpty()) return ranked.take(MAX_ADVERTISED_HOSTS).map(LocalAddressCandidate::address)
+
+    // CGNAT is also used by ISPs. Only add a Tailscale adapter as a secondary route after LAN.
+    val tailscale =
+        candidates.firstOrNull {
+            it.ipv4 && TAILSCALE_INTERFACE.containsMatchIn(it.interfaceName) && isTailscaleDeviceIpv4(it.address)
+        }
+    val lanLimit = if (tailscale == null) MAX_ADVERTISED_HOSTS else MAX_ADVERTISED_HOSTS - 1
+    return ipv4.take(lanLimit).map(LocalAddressCandidate::address) + listOfNotNull(tailscale?.address)
 }
+
+internal val LocalPairingSession.tailscaleHost: String?
+    get() = alternativeHosts.firstOrNull(::isTailscaleDeviceIpv4)
+
+private val TAILSCALE_INTERFACE = Regex("""\btailscale\d*\b""", RegexOption.IGNORE_CASE)
 
 private fun localAddressScore(candidate: LocalAddressCandidate): Int {
     val normalizedName = candidate.interfaceName.lowercase()

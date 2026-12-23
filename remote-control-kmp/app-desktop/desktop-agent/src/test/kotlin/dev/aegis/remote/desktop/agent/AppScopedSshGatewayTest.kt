@@ -72,6 +72,21 @@ class AppScopedSshGatewayTest {
     }
 
     @Test
+    fun `disconnecting while streams retire is safe across repeated permission changes`() {
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { backend ->
+            AppScopedSshGateway { listOf(InetAddress.getByName("127.0.0.2")) }.use { gateway ->
+                gateway.start(backend.localPort)
+                repeat(24) {
+                    Socket("127.0.0.2", backend.localPort).use { client ->
+                        assertPermissionChangeDisconnects(backend, gateway, client)
+                        gateway.disconnectSessions()
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a failed startup closes all partially opened listeners`() {
         ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { backend ->
             ServerSocket(backend.localPort, 8, InetAddress.getByName("127.0.0.3")).use {

@@ -1,9 +1,12 @@
 package dev.aegis.remote.android.wol
 
+import dev.aegis.remote.android.routing.ipv4BytesOrNull
 import dev.aegis.remote.core.model.AegisFailure
 import dev.aegis.remote.core.model.AegisFailureCodes
 import dev.aegis.remote.core.model.FailureCategory
+import dev.aegis.remote.core.model.WakeOnLanCapability
 import dev.aegis.remote.core.model.WakeOnLanConfig
+import dev.aegis.remote.core.wol.MacAddressValidator
 import dev.aegis.remote.core.wol.MagicPacketBuilder
 import dev.aegis.remote.core.wol.WakeOnLanException
 import dev.aegis.remote.core.wol.WakeOnLanResult
@@ -22,8 +25,8 @@ class AndroidWakeOnLanSender(
     override suspend fun send(config: WakeOnLanConfig): WakeOnLanResult =
         withContext(Dispatchers.IO) {
             runCatching {
+                val address = requireNotNull(config.wakeDestinationOrNull()) { "Invalid wake adapter" }
                 val packet = packetBuilder.build(config.macAddress.value)
-                val address = InetAddress.getByName(config.broadcastAddress)
                 DatagramSocket().use { socket ->
                     socket.broadcast = true
                     socket.send(DatagramPacket(packet, packet.size, address, config.port))
@@ -65,4 +68,22 @@ class AndroidWakeOnLanSender(
             cause = error,
         )
     }
+}
+
+private val macValidator = MacAddressValidator()
+
+/** Check the adapter supplied by the paired PC without DNS or any network requests. */
+internal fun WakeOnLanConfig.wakeDestinationOrNull(): InetAddress? {
+    if (capability != WakeOnLanCapability.Supported || port !in 1..65535) return null
+    if (macAddress.value != macAddress.value.trim() || !macValidator.isValid(macAddress.value)) return null
+    val address = broadcastAddress.ipv4BytesOrNull() ?: return null
+    if (broadcastAddress == "255.255.255.255") return InetAddress.getByAddress(address)
+    val network = ipAddress?.ipv4BytesOrNull() ?: return null
+    val prefix = prefixLength?.takeIf { it in 1..30 } ?: return null
+    val first = network.first().toInt() and 255
+    if (first == 0 || first == 127 || first >= 224) return null
+    val hostBits = -1 ushr prefix
+    val expected = network.fold(0) { acc, byte -> (acc shl 8) or (byte.toInt() and 255) } or hostBits
+    val actual = address.fold(0) { acc, byte -> (acc shl 8) or (byte.toInt() and 255) }
+    return if (actual == expected) InetAddress.getByAddress(address) else null
 }

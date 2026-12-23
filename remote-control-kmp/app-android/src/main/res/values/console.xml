@@ -1,0 +1,34 @@
+<resources>
+    <string name="console_relay_ready">Teléfono registrado</string>
+    <string name="console_relay_check">Comprueba la dirección del servidor y vuelve a intentarlo.</string>
+    <string name="console_relay_saved">Este PC ya tiene un identificador guardado.</string>
+    <string name="console_blocked">No se pudo autorizar la sesión. Revisa el permiso de terminal en el PC.</string>
+    <string name="console_unreachable">No se pudo conectar. Comprueba la red y abre Aegis en el PC.</string>
+    <string name="console_resize_failed">No se pudo ajustar el tamaño de la terminal.</string>
+    <string name="console_write_failed">No se pudo enviar el texto. Revisa la conexión.</string>
+    <string name="console_find">Buscar en la terminal</string>
+    <string name="console_end_search">Cerrar búsqueda</string>
+    <string name="console_next">Siguiente línea</string>
+    <string name="console_previous">Línea anterior</string>
+    <string name="console_retry">Volver a conectar</string>
+    <string name="console_font">Tamaño del texto</string>
+    <string name="console_actions">Opciones de terminal</string>
+    <string name="console_extra">Más teclas</string>
+    <string name="console_return">Intro</string>
+    <string name="console_paste">Pegar texto</string>
+    <string name="console_paste_warning">El texto incluye saltos de línea. Pegar puede ejecutar órdenes en el PC.</string>
+    <string name="console_paste_confirm">Pegar en la terminal</string>
+    <string name="console_empty_clip">No hay texto para pegar.</string>
+    <string name="console_paste_too_long">Pega el texto en bloques más pequeños.</string>
+    <string name="console_copied">Salida copiada</string>
+    <string name="console_hide_ime">Ocultar teclado</string>
+    <string name="console_close_title">¿Cerrar la terminal?</string>
+    <string name="console_close_hint">Se cerrará esta sesión en %1$s y se perderá la salida visible.</string>
+    <string name="console_interrupt">Interrumpir la orden</string>
+    <string name="console_previous_cmd">Orden anterior</string>
+    <string name="console_next_cmd">Orden siguiente</string>
+    <string name="console_left">Mover a la izquierda</string>
+    <string name="console_right">Mover a la derecha</string>
+    <string name="console_bottom">Última línea</string>
+    <string name="console_open_hint">Toca para escribir</string>
+</resources>

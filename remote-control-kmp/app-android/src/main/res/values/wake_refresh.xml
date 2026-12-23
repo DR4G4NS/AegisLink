@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wake_no_permission">Sin permiso</string>
+    <string name="wake_not_ready">Sin adaptador</string>
+    <string name="wake_wait">Esperando al PC…</string>
+    <string name="wake_lan_hint">Conecta el teléfono a la misma red local del PC. Elige el adaptador conectado al router.</string>
+    <string name="wake_show">Adaptador · %1$s</string>
+    <string name="wake_hide">Ocultar adaptadores</string>
+    <string name="wake_confirming">Orden enviada. Esperando una respuesta de Aegis en el PC…</string>
+    <string name="wake_invalid_adapter">Revisa la red del adaptador en el PC y vuelve a vincularlo.</string>
+    <string name="wake_send_failed">No se pudo enviar la orden. Conecta el teléfono al wifi del PC e inténtalo de nuevo.</string>
+    <string name="wake_save_failed">No se pudo guardar el adaptador. Comprueba que el PC sigue vinculado.</string>
+    <string name="remote_address_error">Escribe una IP o un nombre de equipo sin protocolo, puerto ni ruta.</string>
+    <string name="remote_port_error">Usa un número del 1 al 65535.</string>
+    <string name="remote_help">Cómo configurarlo</string>
+    <string name="remote_hide_help">Ocultar guía</string>
+    <string name="remote_undo">Deshacer cambios</string>
+    <string name="remote_recheck">Comprobar dirección</string>
+    <string name="remote_remove_body">Se quitará %1$s. Podrás seguir usando este PC en la red local.</string>
+    <string name="remote_removed">Se quitó la dirección remota. El vínculo local se conserva.</string>
+    <string name="remote_remove_failed">No se pudo quitar la dirección. Inténtalo de nuevo.</string>
+    <string name="remote_test_failed">No se pudo terminar la prueba. Comprueba tu conexión y vuelve a intentarlo.</string>
+    <string name="remote_candidate">Posible ruta</string>
+    <string name="remote_reachable">Responde · %1$s</string>
+    <string name="remote_unreachable">Sin respuesta · %1$s</string>
+    <string name="remote_ms">%1$d ms</string>
+</resources>

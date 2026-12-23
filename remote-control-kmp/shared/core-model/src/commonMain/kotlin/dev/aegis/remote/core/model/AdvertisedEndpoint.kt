@@ -64,10 +64,28 @@ fun classifyAdvertisedHost(host: String): AdvertisedEndpointKind {
             .removePrefix("[")
             .removeSuffix("]")
             .lowercase()
-    if (value.startsWith("100.") || value.startsWith("fd7a:115c:a1e0:")) {
+    if (isTailscaleDeviceIpv4(value) || value.startsWith("fd7a:115c:a1e0:")) {
         return AdvertisedEndpointKind.Tailscale
     }
     return if (isSiteLocalOrLoopback(value)) AdvertisedEndpointKind.Lan else AdvertisedEndpointKind.Vpn
+}
+
+// A range hint only. Discovery also requires an active Tailscale adapter, since ISPs share CGNAT.
+// https://tailscale.com/docs/reference/reserved-ip-addresses
+fun isTailscaleDeviceIpv4(host: String): Boolean {
+    val parts = host.split('.')
+    if (parts.size != 4 || parts.first() != "100") return false
+    val (_, second, third, fourth) =
+        parts.map { part ->
+            if (part.length !in 1..3 || part.any { it !in '0'..'9' }) return false
+            part.toInt().takeIf { it <= 255 } ?: return false
+        }
+    return when (second) {
+        100 -> third != 0 && third != 100
+        101 -> third != 102 || fourth != 103
+        115 -> third !in 92..93
+        else -> second in 64..127
+    }
 }
 
 fun advertisedEndpointsFromPairingUrls(urls: List<String>): List<AdvertisedEndpoint> {
@@ -87,11 +105,10 @@ fun DeviceProfile.withAdvertisedPairingUrls(urls: List<String>): DeviceProfile {
     val overlay =
         endpoints.firstOrNull { it.kind == AdvertisedEndpointKind.Tailscale }
             ?: endpoints.firstOrNull { it.kind == AdvertisedEndpointKind.Vpn }
-    return copy(
-        localHost = lan?.host ?: localHost,
-        vpnHost = overlay?.host ?: vpnHost,
-        advertisedEndpoints = endpoints.ifEmpty { stableAdvertisedEndpoints() },
-    )
+    // Keep a previously configured remote route (including custom ports) when pairing again.
+    val updated = copy(localHost = lan?.host ?: localHost, vpnHost = vpnHost ?: overlay?.host)
+    val hints = if (vpnHost != null || endpoints.isEmpty()) updated.stableAdvertisedEndpoints() else endpoints
+    return updated.copy(advertisedEndpoints = hints)
 }
 
 private fun pairingUrlFor(host: HostAddress): String {

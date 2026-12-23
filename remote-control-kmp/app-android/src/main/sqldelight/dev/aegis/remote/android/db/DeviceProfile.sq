@@ -84,6 +84,12 @@ INSERT OR REPLACE INTO deviceProfile(
     remoteSshPort
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+recordConnection:
+UPDATE deviceProfile
+SET lastConnectedAt = :connectedAtEpochMillis,
+    lastSuccessfulRoute = :routeType
+WHERE id = :profileId;
+
 deleteById:
 DELETE FROM deviceProfile
 WHERE id = ?;

@@ -1,5 +1,7 @@
 package dev.aegis.remote.android.pairing
 
+import dev.aegis.remote.core.pairing.LanRegisterRequest
+import dev.aegis.remote.core.pairing.LanRegisterResponse
 import dev.aegis.remote.core.pairing.LocalPairingClient
 import dev.aegis.remote.core.pairing.LocalPairingPayload
 import dev.aegis.remote.core.pairing.LocalPairingRequestBody
@@ -7,7 +9,14 @@ import dev.aegis.remote.core.pairing.LocalPairingResponse
 import dev.aegis.remote.core.pairing.LocalPairingStatusResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -23,8 +32,11 @@ import java.net.URI
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import java.util.Base64
+import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
 
 class AndroidLocalPairingClient(
@@ -36,34 +48,42 @@ class AndroidLocalPairingClient(
     private val connectTimeoutMillis: Int = CONNECT_TIMEOUT_MS,
     private val readTimeoutMillis: Int = READ_TIMEOUT_MS,
     private val submitReadTimeoutMillis: Int = SUBMIT_READ_TIMEOUT_MS,
+    private val openProbeConnection: (URI) -> HttpsURLConnection = { it.toURL().openConnection() as HttpsURLConnection },
 ) : LocalPairingClient {
-    @Volatile
-    private var expectedServerFingerprint: String? = null
+    private class PinnedTls(
+        val fingerprint: String,
+        val factory: SSLSocketFactory,
+        val verifier: HostnameVerifier,
+    )
 
+    // Publish both checks together, including when the operator switches to another QR.
     @Volatile
-    private var pinnedSslSocketFactory: javax.net.ssl.SSLSocketFactory? = null
+    private var pinnedTls: PinnedTls? = null
 
-    @Volatile
-    private var pinnedHostnameVerifier: javax.net.ssl.HostnameVerifier? = null
+    private var cachedTls: PinnedTls? = null
 
-    override fun pinServerFingerprint(fingerprint: String): LocalPairingClient =
-        apply {
-            val normalized = normalizeCertificateFingerprint(fingerprint)
-            if (expectedServerFingerprint == normalized && pinnedSslSocketFactory != null) return@apply
-            expectedServerFingerprint = normalized
-            val trustManager = pinnedCertificateTrustManager(normalized)
-            val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), null) }
-            pinnedSslSocketFactory = context.socketFactory
-            pinnedHostnameVerifier =
-                javax.net.ssl.HostnameVerifier { _, session ->
-                    val certificate = session.peerCertificates.firstOrNull() as? X509Certificate ?: return@HostnameVerifier false
-                    matchesCertificateFingerprint(certificate.encoded, normalized)
-                }
-        }
+    @Synchronized
+    override fun pinServerFingerprint(fingerprint: String): LocalPairingClient = apply { pinnedTls = tlsFor(fingerprint) }
+
+    // Each probe keeps its own immutable snapshot, even when two PCs share a rediscovery client.
+    @Synchronized
+    private fun tlsFor(fingerprint: String): PinnedTls {
+        val normalized = normalizeCertificateFingerprint(fingerprint)
+        cachedTls?.takeIf { it.fingerprint == normalized }?.let { return it }
+        val trustManager = pinnedCertificateTrustManager(normalized)
+        val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), null) }
+        val tls =
+            PinnedTls(normalized, context.socketFactory) { _, session ->
+                val certificate = session.peerCertificates.firstOrNull() as? X509Certificate ?: return@PinnedTls false
+                matchesCertificateFingerprint(certificate.encoded, normalized)
+            }
+        cachedTls = tls
+        return tls
+    }
 
     override suspend fun fetchPayload(pairingUrl: String): LocalPairingPayload =
-        withContext(Dispatchers.IO) {
-            get(endpoint(pairingUrl, "/pairing/payload"))
+        probe {
+            endpoint(pairingUrl, "/pairing/payload")
         }
 
     override suspend fun requestPairing(
@@ -78,36 +98,61 @@ class AndroidLocalPairingClient(
         pairingUrl: String,
         requestId: String,
     ): LocalPairingStatusResponse =
-        withContext(Dispatchers.IO) {
+        probe {
             require(requestId.matches(REQUEST_ID_PATTERN)) { "Invalid local pairing request id" }
-            get(endpoint(pairingUrl, "/pairing/requests/$requestId"))
+            endpoint(pairingUrl, "/pairing/requests/$requestId")
         }
 
     suspend fun registerLan(
         pairingUrl: String,
-        request: dev.aegis.remote.core.pairing.LanRegisterRequest,
-    ): dev.aegis.remote.core.pairing.LanRegisterResponse =
+        request: LanRegisterRequest,
+        expectedPin: String? = null,
+    ): LanRegisterResponse =
         withContext(Dispatchers.IO) {
-            check(expectedServerFingerprint != null) { "LOCAL_TLS_FINGERPRINT_REQUIRED" }
-            post(endpoint(pairingUrl, "/lan/register", allowPublicAddress = true), json.encodeToString(request))
+            val pin = expectedPin?.let(::tlsFor) ?: pinnedTls ?: error("LOCAL_TLS_FINGERPRINT_REQUIRED")
+            val response =
+                probe<LanRegisterResponse>(pin, json.encodeToString(request)) {
+                    endpoint(pairingUrl, "/lan/register", pairedHost = pin)
+                }
+            check(response.fingerprint == request.fingerprint && normalizeCertificateFingerprint(response.tlsPin) == pin.fingerprint) {
+                "LOCAL_TLS_FINGERPRINT_MISMATCH"
+            }
+            response
         }
 
-    private inline fun <reified T> get(uri: URI): T {
-        val connection = uri.toURL().openConnection() as HttpURLConnection
-        return try {
-            connection.requestMethod = "GET"
-            connection.configure(readTimeoutMillis)
-            connection.readJson()
-        } finally {
-            connection.disconnect()
+    // Opening a URL may block on DNS. Keep that work off the caller and disconnect any in-flight read.
+    private suspend inline fun <reified T> probe(
+        pin: PinnedTls? = pinnedTls,
+        body: String? = null,
+        crossinline endpoint: () -> URI,
+    ): T =
+        suspendCancellableCoroutine { result ->
+            HTTP_IO.execute {
+                if (!result.isActive) return@execute
+                result.resumeWith(
+                    runCatching {
+                        val connection = openProbeConnection(endpoint())
+                        result.invokeOnCancellation {
+                            HTTP_IO.execute { runCatching { connection.disconnect() } }
+                        }
+                        try {
+                            if (!result.isActive) return@execute
+                            connection.requestMethod = if (body == null) "GET" else "POST"
+                            connection.configure(readTimeoutMillis, pin)
+                            if (body != null) connection.writeJson(body)
+                            connection.readJson<T>(decodeClientErrorBody = body != null)
+                        } finally {
+                            connection.disconnect()
+                        }
+                    },
+                )
+            }
         }
-    }
 
     private inline fun <reified T> post(
         uri: URI,
         body: String,
     ): T {
-        val bytes = body.toByteArray(Charsets.UTF_8)
         val connection = uri.toURL().openConnection() as HttpURLConnection
         return try {
             connection.requestMethod = "POST"
@@ -115,28 +160,35 @@ class AndroidLocalPairingClient(
             // retrying it could create a second approval card. Keep the original response
             // alive longer instead so a briefly busy desktop can return the one request id.
             connection.configure(submitReadTimeoutMillis)
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setFixedLengthStreamingMode(bytes.size)
-            connection.outputStream.use { output -> output.write(bytes) }
+            connection.writeJson(body)
             connection.readJson(decodeClientErrorBody = true)
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun HttpURLConnection.configure(responseTimeoutMillis: Int) {
+    private fun HttpURLConnection.writeJson(body: String) {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        doOutput = true
+        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        setFixedLengthStreamingMode(bytes.size)
+        outputStream.use { output -> output.write(bytes) }
+    }
+
+    private fun HttpURLConnection.configure(
+        responseTimeoutMillis: Int,
+        pin: PinnedTls? = pinnedTls,
+    ) {
         connectTimeout = connectTimeoutMillis
         readTimeout = responseTimeoutMillis
         instanceFollowRedirects = false
         useCaches = false
         setRequestProperty("Accept", "application/json")
-        if (this is HttpsURLConnection) configurePinnedTls()
-    }
-
-    private fun HttpsURLConnection.configurePinnedTls() {
-        sslSocketFactory = pinnedSslSocketFactory ?: error("LOCAL_TLS_FINGERPRINT_REQUIRED")
-        hostnameVerifier = pinnedHostnameVerifier ?: error("LOCAL_TLS_FINGERPRINT_REQUIRED")
+        if (this is HttpsURLConnection) {
+            checkNotNull(pin) { "LOCAL_TLS_FINGERPRINT_REQUIRED" }
+            sslSocketFactory = pin.factory
+            hostnameVerifier = pin.verifier
+        }
     }
 
     private inline fun <reified T> HttpURLConnection.readJson(decodeClientErrorBody: Boolean = false): T {
@@ -176,9 +228,9 @@ class AndroidLocalPairingClient(
     private fun endpoint(
         baseUrl: String,
         path: String,
-        allowPublicAddress: Boolean = false,
+        pairedHost: PinnedTls? = null,
     ): URI {
-        val base = normalizeLocalPairingBaseUrl(baseUrl, allowPublicAddress = allowPublicAddress && expectedServerFingerprint != null)
+        val base = normalizeLocalPairingBaseUrl(baseUrl, allowPublicAddress = pairedHost != null)
         return URI(base.scheme, null, base.host, base.port, path, null, null)
     }
 
@@ -187,6 +239,7 @@ class AndroidLocalPairingClient(
         private const val READ_TIMEOUT_MS = 8_000
         private const val SUBMIT_READ_TIMEOUT_MS = 30_000
         private const val MAX_RESPONSE_CHARS = 64 * 1024
+        private val HTTP_IO = Dispatchers.IO.asExecutor()
         private val REQUEST_ID_PATTERN = Regex("[A-Za-z0-9._-]{1,128}")
 
         private fun readBoundedText(reader: java.io.BufferedReader): String {
@@ -220,7 +273,10 @@ internal fun pinnedCertificateTrustManager(fingerprint: String): X509TrustManage
         override fun checkClientTrusted(
             chain: Array<X509Certificate>,
             authType: String,
-        ) = Unit
+        ) {
+            // This client-only trust manager pins the PC. It never authorizes a TLS client.
+            throw java.security.cert.CertificateException("LOCAL_TLS_CLIENT_CERTIFICATE_UNSUPPORTED")
+        }
 
         override fun checkServerTrusted(
             chain: Array<X509Certificate>,
@@ -235,11 +291,11 @@ internal fun pinnedCertificateTrustManager(fingerprint: String): X509TrustManage
 }
 
 internal fun normalizeCertificateFingerprint(fingerprint: String): String {
-    val normalized = fingerprint.trim().removePrefix("SHA256:")
-    require(decodeCertificateFingerprint(normalized)?.size == 32) {
+    val digest = decodeCertificateFingerprint(fingerprint.trim().removePrefix("SHA256:"))
+    require(digest != null && digest.size == 32) {
         "Invalid local TLS certificate fingerprint"
     }
-    return normalized
+    return Base64.getEncoder().withoutPadding().encodeToString(digest)
 }
 
 private fun decodeCertificateFingerprint(value: String): ByteArray? =
@@ -264,6 +320,9 @@ internal data class LocalPairingPollingPolicy(
             "Maximum pairing retry delay must not be shorter than the polling interval"
         }
     }
+
+    // Keep early approvals responsive, then return to one status check per second.
+    fun intervalAt(elapsedMillis: Long): Long = if (elapsedMillis < 5_000L) minOf(pollIntervalMillis, 350L) else pollIntervalMillis
 }
 
 internal sealed interface LocalPairingPollingEvent {
@@ -304,7 +363,7 @@ internal suspend fun awaitLocalPairingDecision(
     onEvent: (LocalPairingPollingEvent) -> Unit = {},
 ): LocalPairingPollingOutcome {
     val startedAt = monotonicMillis()
-    var nextDelayMillis = policy.pollIntervalMillis
+    var nextDelayMillis = policy.intervalAt(0L)
     var consecutiveFailures = 0
     var lastNetworkFailure: Throwable? = null
 
@@ -315,6 +374,9 @@ internal suspend fun awaitLocalPairingDecision(
             return LocalPairingPollingOutcome.DeadlineExceeded(lastNetworkFailure)
         }
         delay(nextDelayMillis.coerceAtMost(remaining))
+        if (monotonicMillis() - startedAt >= policy.deadlineMillis) {
+            return LocalPairingPollingOutcome.DeadlineExceeded(lastNetworkFailure)
+        }
 
         val response =
             try {
@@ -340,7 +402,7 @@ internal suspend fun awaitLocalPairingDecision(
 
         consecutiveFailures = 0
         lastNetworkFailure = null
-        nextDelayMillis = policy.pollIntervalMillis
+        nextDelayMillis = policy.intervalAt(monotonicMillis() - startedAt)
         if (response.status == dev.aegis.remote.core.pairing.LocalPairingRequestStatus.Pending) {
             onEvent(LocalPairingPollingEvent.Pending(response))
             continue
@@ -351,8 +413,12 @@ internal suspend fun awaitLocalPairingDecision(
 
 internal fun Throwable.isTransientLocalPairingFailure(): Boolean =
     when (this) {
+        is SSLPeerUnverifiedException -> {
+            false
+        }
+
         is IOException -> {
-            true
+            cause !is java.security.cert.CertificateException
         }
 
         is LocalPairingHttpException -> {
@@ -370,46 +436,59 @@ internal data class VerifiedLocalPairingEndpoint(
     val payload: LocalPairingPayload,
 )
 
+private const val PAIRING_CANDIDATE_STAGGER_MS = 200L
+
 internal suspend fun resolveVerifiedLocalPairingEndpoint(
     pairingUrls: List<String>,
     expectedAgentFingerprint: String,
     expectedPairingCode: String,
     client: LocalPairingClient,
 ): VerifiedLocalPairingEndpoint {
-    val pinnedClient = client.pinServerFingerprint(expectedAgentFingerprint)
     val candidates =
         pairingUrls
             .map { normalizeLocalPairingBaseUrl(it).toString() }
             .distinct()
     require(candidates.isNotEmpty()) { "Desktop pairing URL is required" }
+    currentCoroutineContext().ensureActive()
+    val pinnedClient = client.pinServerFingerprint(expectedAgentFingerprint)
+    // Only GET challenges race. The signed QR caps the candidate count at eight.
+    // Give the preferred LAN a head start and cancel the remaining probes on the first verified reply.
+    val probes =
+        channelFlow {
+            candidates.forEachIndexed { index, candidate ->
+                launch {
+                    delay(index * PAIRING_CANDIDATE_STAGGER_MS)
+                    send(candidate to runCatching { pinnedClient.fetchPayload(candidate) })
+                }
+            }
+        }
     var lastConnectionFailure: Throwable? = null
     var identityFailure: Throwable? = null
-    candidates.forEach { candidate ->
-        val payload =
-            try {
-                pinnedClient.fetchPayload(candidate)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                lastConnectionFailure = error
-                return@forEach
-            }
-        if (payload.agentFingerprint != expectedAgentFingerprint) {
+    val verified =
+        probes.firstOrNull { (candidate, result) ->
+            val payload =
+                result.getOrElse { error ->
+                    if (error is CancellationException) throw error
+                    lastConnectionFailure = error
+                    return@firstOrNull false
+                }
             identityFailure =
-                IllegalArgumentException(
-                    "Desktop agent fingerprint does not match the scanned QR code at $candidate",
-                )
-            return@forEach
+                when {
+                    payload.agentFingerprint != expectedAgentFingerprint -> {
+                        IllegalArgumentException("Desktop agent fingerprint does not match the scanned QR code at $candidate")
+                    }
+
+                    payload.pairingCode != expectedPairingCode -> {
+                        IllegalArgumentException("Desktop pairing code changed at $candidate. Scan the current QR code again")
+                    }
+
+                    else -> {
+                        return@firstOrNull true
+                    }
+                }
+            false
         }
-        if (payload.pairingCode != expectedPairingCode) {
-            identityFailure =
-                IllegalArgumentException(
-                    "Desktop pairing code changed at $candidate. Scan the current QR code again",
-                )
-            return@forEach
-        }
-        return VerifiedLocalPairingEndpoint(candidate, payload)
-    }
+    if (verified != null) return VerifiedLocalPairingEndpoint(verified.first, verified.second.getOrThrow())
     throw identityFailure ?: IllegalStateException(
         "Could not reach the PC using any of the ${candidates.size} local network addresses in the QR code",
         lastConnectionFailure,

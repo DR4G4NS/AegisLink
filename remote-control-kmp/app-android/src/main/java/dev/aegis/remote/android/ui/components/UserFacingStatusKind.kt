@@ -144,7 +144,7 @@ internal fun ConnectionRouteType.labelRes(): Int =
         ConnectionRouteType.StunDirect -> R.string.route_stun_direct
         ConnectionRouteType.TurnRelay -> R.string.route_turn_relay
         ConnectionRouteType.ReverseRelay -> R.string.route_reverse_relay
-        ConnectionRouteType.ManualSsh -> R.string.route_manual_ssh
+        ConnectionRouteType.ManualSsh -> R.string.route_ssh
     }
 
 internal fun WakeOnLanCapability.labelRes(): Int =

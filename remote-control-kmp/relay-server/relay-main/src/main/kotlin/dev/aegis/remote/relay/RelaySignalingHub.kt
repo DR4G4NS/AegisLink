@@ -138,8 +138,8 @@ class RelaySignalingHub(
                     return
                 }
                 val deviceInvalidation = messageBus.deviceInvalidation(subscription.relayDeviceId)
-                if (deviceInvalidation?.id != subscription.invalidationIdAtJoin) {
-                    socket.close(policyClose(deviceInvalidation?.reason, DEVICE_INVALIDATED_CLOSE))
+                if (deviceInvalidation != null && deviceInvalidation.id != subscription.invalidationIdAtJoin) {
+                    socket.close(policyClose(deviceInvalidation.reason, DEVICE_INVALIDATED_CLOSE))
                     return
                 }
 

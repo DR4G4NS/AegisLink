@@ -12,6 +12,8 @@ import dev.aegis.remote.core.model.RelayConfig
 import dev.aegis.remote.core.model.RelayDeviceId
 import dev.aegis.remote.core.model.SessionId
 import dev.aegis.remote.core.relay.RelayDeviceEvent
+import dev.aegis.remote.core.relay.RelayDeviceEventChannel
+import dev.aegis.remote.core.relay.RelayRegistration
 import dev.aegis.remote.core.session.ExponentialBackoffReconnectionManager
 import dev.aegis.remote.core.storage.DeviceProfileRepository
 import dev.aegis.remote.core.storage.RelayConfigRepository
@@ -20,13 +22,17 @@ import dev.aegis.remote.protocol.ProtocolMessageChannel
 import dev.aegis.remote.relayclient.KtorRelayClient
 import dev.aegis.remote.relayclient.RelayIdentityLifecycleCoordinator
 import dev.aegis.remote.relayclient.RelayIdentityRotationPendingException
-import dev.aegis.remote.relayclient.openE2eeProtocolMessageChannel
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class AndroidRelayCoordinatorDependencies(
@@ -60,13 +66,17 @@ internal class AndroidRelayCoordinator(
     private val relayClientFactory = dependencies.relayClientFactory
     private val closeVisualSession = dependencies.closeVisualSession
     private val stopClipboardSync = dependencies.stopClipboardSync
-    private val remoteSessionCoordinatorProvider = dependencies.remoteSessionCoordinatorProvider
     private val updateState = dependencies.updateState
     private val relayE2eeCoordinator =
         AndroidRelayE2eeCoordinator(
             deviceIdentityStore = deviceIdentityStore,
             relayClientProvider = { relayClientSlot.client },
         )
+
+    private fun newRelayScope() = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+
+    private var relayScope = newRelayScope()
+    private var relayCleanup: Job? = null
     private var relayEventsJob: Job? = null
     private var remoteSessionCoordinator: AndroidRemoteSessionCoordinator? = null
 
@@ -75,81 +85,59 @@ internal class AndroidRelayCoordinator(
 
     fun sessionCoordinator(): AndroidRemoteSessionCoordinator? = remoteSessionCoordinator
 
+    fun updateDraft(draft: RelayUiState) {
+        val current = state.value.relay
+        val next = current.withRelayDraft(draft)
+        if (!current.sameRelayRegistration(next)) invalidateRegistration()
+        updateState { it.copy(relay = next) }
+    }
+
+    private fun closeActiveRelaySession() {
+        if (dependencies.remoteSessionCoordinatorProvider() == null) return
+        val current = state.value
+        val relaySessions = current.relay.approvedSessionIdsByRelayDevice.values
+        if (current.visual.dataChannelSessionId?.let(relaySessions::contains) == true) closeVisualSession()
+        if (current.clipboard.dataChannelSessionId?.let(relaySessions::contains) == true) stopClipboardSync()
+    }
+
+    private fun invalidateRegistration() {
+        val oldScope = relayScope.coroutineContext.job
+        if (client == null && oldScope.children.none()) return
+        closeActiveRelaySession()
+        oldScope.cancel()
+        relayEventsJob = null
+        relayScope = newRelayScope()
+        val previous = relayCleanup
+        val oldClient = client
+        relayClientSlot.client = null
+        remoteSessionCoordinator = null
+        relayCleanup =
+            scope.launch {
+                previous?.join()
+                oldScope.join()
+                runCatching { oldClient?.close() }
+                relayE2eeCoordinator.clearAllSessions()
+            }
+    }
+
     fun register() {
         val relay = state.value.relay
+        if (relay.busy) return
         val validationError = relay.validationError()
         if (validationError != null) {
             updateState { it.copy(relay = it.relay.copy(message = validationError)) }
             return
         }
-        updateState { it.copy(relay = it.relay.copy(busy = true, message = "Registering this phone with relay...")) }
-        scope.launch {
+        invalidateRegistration()
+        updateState { it.copy(relay = relay.withoutRegistration().copy(busy = true, message = "Registering this phone with relay...")) }
+        relayScope.launch {
             runCatching {
-                relayE2eeCoordinator.clearAllSessions()
-                client?.close()
-                relayClientSlot.client = null
-                val client =
-                    relayClientFactory(
-                        RelayConfig(
-                            relayUrl = relay.relayUrl.trim(),
-                            deviceId = null,
-                            authTokenRef = null,
-                            enabled = relay.enabled,
-                        ),
-                    )
-                val pendingRotation = deviceIdentityStore.pendingRotation()
-                val (localIdentity, registration) =
-                    runCatching {
-                        client.connect()
-                        if (pendingRotation == null) {
-                            val identity = deviceIdentityStore.getOrCreate()
-                            identity to
-                                client.registerDeviceV2(
-                                    identity = identity,
-                                    displayName = relay.phoneName.trim(),
-                                    remoteAccessEnabled = relay.enabled,
-                                )
-                        } else {
-                            if (pendingRotation.phase == dev.aegis.remote.core.security.IdentityRotationPhase.Prepared) {
-                                val locator =
-                                    relay.phoneRelayDeviceId
-                                        .trim()
-                                        .takeIf(String::isNotBlank)
-                                        ?.let(::RelayDeviceId)
-                                        ?: relayConfigRepository.getRelayConfig()?.deviceId
-                                        ?: error("IDN-1015: persisted relay locator is required to resume identity rotation")
-                                client.prepareIdentityRotationRecoveryV2(pendingRotation.currentIdentity, locator)
-                            }
-                            RelayIdentityLifecycleCoordinator(deviceIdentityStore, client)
-                                .rotate(
-                                    reason = pendingRotation.reason,
-                                    displayName = relay.phoneName.trim(),
-                                    remoteAccessEnabled = relay.enabled,
-                                ).let { result -> result.identity to result.registration }
-                        }
-                    }.getOrElse { error ->
-                        client.close()
-                        if (error is CancellationException) throw error
-                        throw error
-                    }
-                relayClientSlot.client = client
-                remoteSessionCoordinator =
-                    AndroidRemoteSessionCoordinator(
-                        localIdentity = localIdentity.publicIdentity,
-                        relayUrl = relay.relayUrl.trim(),
-                        clock = { System.currentTimeMillis() },
-                    )
-                relayConfigRepository.saveRelayConfig(
-                    RelayConfig(
-                        relayUrl = relay.relayUrl.trim(),
-                        deviceId = registration.relayDeviceId,
-                        authTokenRef = null,
-                        enabled = relay.enabled,
-                    ),
-                )
-                registration
+                relayCleanup?.join()
+                currentCoroutineContext().ensureActive()
+                registerClient(relay)
             }.rethrowCancellation()
                 .onSuccess { registration ->
+                    currentCoroutineContext().ensureActive()
                     updateState {
                         it.copy(
                             relay =
@@ -165,6 +153,7 @@ internal class AndroidRelayCoordinator(
                     }
                     client?.let(::startEventMonitoring)
                 }.onFailure { error ->
+                    currentCoroutineContext().ensureActive()
                     relayClientSlot.client = null
                     val pending = error is RelayIdentityRotationPendingException
                     updateState {
@@ -187,6 +176,77 @@ internal class AndroidRelayCoordinator(
         }
     }
 
+    private suspend fun registerClient(relay: RelayUiState): RelayRegistration {
+        val client =
+            relayClientFactory(
+                RelayConfig(
+                    relayUrl = relay.relayUrl.trim(),
+                    deviceId = null,
+                    authTokenRef = null,
+                    enabled = relay.enabled,
+                ),
+            )
+        return try {
+            val pendingRotation = deviceIdentityStore.pendingRotation()
+            val saved = if (pendingRotation != null) relayConfigRepository.getRelayConfig() else null
+            if (saved != null) {
+                check(saved.relayUrl.normalizedRelayUrl() == relay.relayUrl.normalizedRelayUrl()) {
+                    "IDN-1015: Finish identity rotation on the original relay before switching servers."
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            client.connect()
+            val (localIdentity, registration) =
+                if (pendingRotation == null) {
+                    val identity = deviceIdentityStore.getOrCreate()
+                    identity to
+                        client.registerDeviceV2(
+                            identity = identity,
+                            displayName = relay.phoneName.trim(),
+                            remoteAccessEnabled = relay.enabled,
+                        )
+                } else {
+                    if (pendingRotation.phase == dev.aegis.remote.core.security.IdentityRotationPhase.Prepared) {
+                        val locator =
+                            relay.phoneRelayDeviceId
+                                .trim()
+                                .takeIf(String::isNotBlank)
+                                ?.let(::RelayDeviceId)
+                                ?: saved?.deviceId
+                                ?: error("IDN-1015: persisted relay locator is required to resume identity rotation")
+                        client.prepareIdentityRotationRecoveryV2(pendingRotation.currentIdentity, locator)
+                    }
+                    RelayIdentityLifecycleCoordinator(deviceIdentityStore, client)
+                        .rotate(
+                            reason = pendingRotation.reason,
+                            displayName = relay.phoneName.trim(),
+                            remoteAccessEnabled = relay.enabled,
+                        ).let { result -> result.identity to result.registration }
+                }
+            currentCoroutineContext().ensureActive()
+            val coordinator =
+                AndroidRemoteSessionCoordinator(
+                    localIdentity = localIdentity.publicIdentity,
+                    relayUrl = relay.relayUrl.trim(),
+                    clock = { System.currentTimeMillis() },
+                )
+            relayConfigRepository.saveRelayConfig(
+                RelayConfig(
+                    relayUrl = relay.relayUrl.trim(),
+                    deviceId = registration.relayDeviceId,
+                    enabled = relay.enabled,
+                ),
+            )
+            currentCoroutineContext().ensureActive()
+            check(state.value.relay.sameRelayRegistration(relay)) { "Relay configuration changed" }
+            relayClientSlot.client = client
+            remoteSessionCoordinator = coordinator
+            registration
+        } finally {
+            if (relayClientSlot.client !== client) withContext(NonCancellable) { client.close() }
+        }
+    }
+
     fun rotate() {
         val client = client
         val relay = state.value.relay
@@ -201,26 +261,22 @@ internal class AndroidRelayCoordinator(
             return
         }
         if (relay.busy) return
-        if (remoteSessionCoordinatorProvider() != null) {
-            closeVisualSession()
-        }
-        relayEventsJob?.cancel()
+        closeActiveRelaySession()
+        val previous = relayEventsJob
+        previous?.cancel()
         relayEventsJob = null
-        stopClipboardSync()
         updateState {
             it.copy(
                 relay =
-                    it.relay.copy(
+                    it.relay.withoutRegistration().copy(
                         busy = true,
-                        registered = false,
                         message = "Rotating relay identity and closing active remote sessions...",
-                        approvedSessionIdsByRelayDevice = emptyMap(),
-                        lastSessionApproved = false,
                     ),
             )
         }
-        scope.launch {
+        relayScope.launch {
             runCatching {
+                previous?.join()
                 relayE2eeCoordinator.clearAllSessions()
                 val result =
                     RelayIdentityLifecycleCoordinator(deviceIdentityStore, client).rotate(
@@ -228,6 +284,7 @@ internal class AndroidRelayCoordinator(
                         displayName = relay.phoneName.trim(),
                         remoteAccessEnabled = relay.enabled,
                     )
+                currentCoroutineContext().ensureActive()
                 remoteSessionCoordinator =
                     AndroidRemoteSessionCoordinator(
                         localIdentity = result.identity.publicIdentity,
@@ -242,9 +299,11 @@ internal class AndroidRelayCoordinator(
                         enabled = relay.enabled,
                     ),
                 )
+                currentCoroutineContext().ensureActive()
                 result
             }.rethrowCancellation()
                 .onSuccess { result ->
+                    currentCoroutineContext().ensureActive()
                     updateState {
                         it.copy(
                             relay =
@@ -262,6 +321,7 @@ internal class AndroidRelayCoordinator(
                     }
                     startEventMonitoring(client)
                 }.onFailure { error ->
+                    currentCoroutineContext().ensureActive()
                     val message =
                         if (error is RelayIdentityRotationPendingException) {
                             "IDN-1011: rotation ${error.operationId.take(12)} remains safely prepared; retry this action"
@@ -285,6 +345,7 @@ internal class AndroidRelayCoordinator(
 
     fun createSession() {
         val current = state.value
+        if (current.relay.busy) return
         val profile = current.profiles.firstOrNull { it.id == current.selectedProfileId }
         val targetRelayId =
             current.relay.pcRelayDeviceId
@@ -306,15 +367,17 @@ internal class AndroidRelayCoordinator(
             return
         }
         updateState { it.copy(relay = it.relay.copy(busy = true, message = "Creating relay session to ${targetRelayId.value}...")) }
-        scope.launch {
+        relayScope.launch {
             runCatching {
                 val session = client.createSession(targetRelayId)
+                currentCoroutineContext().ensureActive()
                 val profileId = profile?.id ?: DeviceProfileId("relay-${targetRelayId.value}")
                 checkNotNull(remoteSessionCoordinator) { "SESSION_COORDINATOR_UNAVAILABLE" }
                     .created(session, profileId)
                 session
             }.rethrowCancellation()
                 .onSuccess { session ->
+                    currentCoroutineContext().ensureActive()
                     updateState {
                         it.copy(
                             relay =
@@ -329,6 +392,7 @@ internal class AndroidRelayCoordinator(
                         )
                     }
                 }.onFailure { error ->
+                    currentCoroutineContext().ensureActive()
                     updateState {
                         it.copy(relay = it.relay.copy(busy = false, message = error.message ?: "Could not create relay session"))
                     }
@@ -337,6 +401,7 @@ internal class AndroidRelayCoordinator(
     }
 
     fun requestTurnCredentials() {
+        if (state.value.relay.busy) return
         val client = client
         if (client == null || !state.value.relay.registered) {
             updateState {
@@ -345,10 +410,11 @@ internal class AndroidRelayCoordinator(
             return
         }
         updateState { it.copy(relay = it.relay.copy(busy = true, message = "Requesting temporary TURN credentials...")) }
-        scope.launch {
+        relayScope.launch {
             runCatching { turnConfigProvider.request(client) }
                 .rethrowCancellation()
                 .onSuccess { config ->
+                    currentCoroutineContext().ensureActive()
                     val turnConfig = config.turnConfig
                     updateState {
                         it.copy(
@@ -363,6 +429,7 @@ internal class AndroidRelayCoordinator(
                         )
                     }
                 }.onFailure { error ->
+                    currentCoroutineContext().ensureActive()
                     updateState {
                         it.copy(relay = it.relay.copy(busy = false, message = error.message ?: "Could not request TURN credentials"))
                     }
@@ -371,74 +438,59 @@ internal class AndroidRelayCoordinator(
     }
 
     private fun startEventMonitoring(client: KtorRelayClient) {
+        val registered = state.value.relay
         relayEventsJob?.cancel()
         relayEventsJob =
-            scope.launch {
-                var attempt = 0
-                while (true) {
-                    val streamResult =
-                        runCatching {
-                            client.openDeviceEvents().incoming.collect { event ->
-                                attempt = 0
-                                onRelayDeviceEvent(event)
-                            }
-                        }
-                    val error = streamResult.exceptionOrNull()
-                    if (error is CancellationException) {
-                        throw error
-                    }
-                    // A clean server-side close must also reconnect; otherwise the phone
-                    // silently stops receiving approvals until it is re-registered by hand.
-                    val disconnectReason = error?.message ?: "stream closed by server"
-                    updateState {
-                        it.copy(
-                            relay =
-                                it.relay.copy(
-                                    registered = false,
-                                    message = "Relay event stream lost: $disconnectReason. Reconnecting...",
-                                ),
-                        )
-                    }
-                    if (!relayReconnectionManager.shouldRetry(attempt, System.currentTimeMillis())) {
-                        updateState {
-                            it.copy(relay = it.relay.copy(message = "Relay reconnection attempts exhausted. Register again manually."))
-                        }
-                        return@launch
-                    }
-                    delay(relayReconnectionManager.nextDelayMillis(attempt))
-                    attempt += 1
-                    val relay = state.value.relay
-                    runCatching {
+            relayScope.launch {
+                monitorRelayEvents(
+                    policy = relayReconnectionManager,
+                    isCurrent = { this@AndroidRelayCoordinator.client === client && registered.sameRelayRegistration(state.value.relay) },
+                    register = {
                         client.connect()
-                        client.registerDeviceV2(
-                            identity = deviceIdentityStore.getOrCreate(),
-                            displayName = relay.phoneName,
-                            remoteAccessEnabled = relay.enabled,
-                        )
-                    }.rethrowCancellation()
-                        .onSuccess { registration ->
-                            updateState {
-                                it.copy(
-                                    relay =
-                                        it.relay.copy(
-                                            registered = true,
-                                            phoneRelayDeviceId = registration.relayDeviceId.value,
-                                            tokenExpiresAtEpochMillis = registration.authToken.expiresAtEpochMillis,
-                                            message = "Relay event stream reconnected.",
-                                        ),
-                                )
+                        currentCoroutineContext().ensureActive()
+                        client
+                            .registerDeviceV2(
+                                identity = deviceIdentityStore.getOrCreate(),
+                                displayName = registered.phoneName.trim(),
+                                remoteAccessEnabled = registered.enabled,
+                            ).also {
+                                require(it.relayDeviceId.value == registered.phoneRelayDeviceId) { "Relay registration identity changed" }
                             }
-                        }.onFailure { reconnectError ->
-                            if (reconnectError is CancellationException) throw reconnectError
-                            updateState {
-                                it.copy(relay = it.relay.copy(message = "Relay reconnection failed: ${reconnectError.message}"))
-                            }
+                    },
+                    openEvents = client::openDeviceEvents,
+                    onEvent = { onRelayDeviceEvent(it) },
+                    onRestored = { registration ->
+                        updateState {
+                            it.copy(
+                                relay =
+                                    it.relay.copy(
+                                        registered = true,
+                                        tokenExpiresAtEpochMillis = registration.authToken.expiresAtEpochMillis,
+                                        message = "Relay event stream reconnected.",
+                                    ),
+                            )
                         }
-                }
+                    },
+                    onDisconnected = { retrying ->
+                        val message =
+                            if (retrying) "Relay event stream lost. Reconnecting..." else "Relay connection lost. Register again manually."
+                        updateState {
+                            it.copy(relay = it.relay.copy(registered = false, tokenExpiresAtEpochMillis = null, message = message))
+                        }
+                    },
+                )
             }
     }
 
-    private fun onRelayDeviceEvent(event: RelayDeviceEvent) {
+    private fun RelayDeviceEvent.belongsToPhone(id: String): Boolean =
+        when (this) {
+            is RelayDeviceEvent.SessionRequested -> targetRelayDeviceId.value == id
+            is RelayDeviceEvent.SessionApproved -> sourceRelayDeviceId.value == id
+            is RelayDeviceEvent.SessionRejected -> sourceRelayDeviceId.value == id
+        }
+
+    private fun CoroutineScope.onRelayDeviceEvent(event: RelayDeviceEvent) {
+        if (!event.belongsToPhone(state.value.relay.phoneRelayDeviceId)) return
         when (event) {
             is RelayDeviceEvent.SessionRequested -> {
                 updateState {
@@ -452,7 +504,7 @@ internal class AndroidRelayCoordinator(
             }
 
             is RelayDeviceEvent.SessionApproved -> {
-                scope.launch {
+                launch {
                     event.targetIdentity?.publicIdentity?.let { identity ->
                         relayE2eeCoordinator.rememberPeerIdentity(event.sessionId, identity)
                     }
@@ -466,6 +518,7 @@ internal class AndroidRelayCoordinator(
                     }.rethrowCancellation()
                         .onSuccess {
                             val profile = ensureRemoteRelayProfile(event.targetRelayDeviceId, event.targetIdentity?.displayName)
+                            currentCoroutineContext().ensureActive()
                             updateState {
                                 it.copy(
                                     selectedProfileId = profile.id,
@@ -483,6 +536,7 @@ internal class AndroidRelayCoordinator(
                                 )
                             }
                         }.onFailure { error ->
+                            currentCoroutineContext().ensureActive()
                             runCatching { remoteSessionCoordinator?.failed(event.sessionId, "E2EE_ESTABLISHMENT_FAILED") }
                                 .rethrowCancellation()
                             Log.e(
@@ -505,9 +559,9 @@ internal class AndroidRelayCoordinator(
             }
 
             is RelayDeviceEvent.SessionRejected -> {
-                scope.launch { runCatching { remoteSessionCoordinator?.rejected(event.sessionId) }.rethrowCancellation() }
+                launch { runCatching { remoteSessionCoordinator?.rejected(event.sessionId) }.rethrowCancellation() }
                 relayE2eeCoordinator.forgetPeerIdentity(event.sessionId)
-                scope.launch { relayE2eeCoordinator.clearSession(event.sessionId) }
+                launch { relayE2eeCoordinator.clearSession(event.sessionId) }
                 updateState {
                     it.copy(
                         relay =
@@ -555,8 +609,11 @@ internal class AndroidRelayCoordinator(
     }
 
     suspend fun shutdown() {
-        relayEventsJob?.cancel()
+        val job = relayScope.coroutineContext.job
+        job.cancel()
         relayEventsJob = null
+        job.join()
+        relayCleanup?.join()
         relayE2eeCoordinator.shutdown()
         remoteSessionCoordinator = null
         client?.close()
@@ -600,3 +657,84 @@ internal class AndroidRelayCoordinator(
 
 private const val RELAY_SESSION_ADMISSION_WAIT_MILLIS = 3_000L
 private const val RELAY_SESSION_ADMISSION_POLL_MILLIS = 10L
+
+private fun String.normalizedRelayUrl(): String = trim().trimEnd('/')
+
+internal fun RelayUiState.sameRelayRegistration(other: RelayUiState): Boolean =
+    relayUrl.normalizedRelayUrl() == other.relayUrl.normalizedRelayUrl() &&
+        phoneName.trim() == other.phoneName.trim() &&
+        phoneRelayDeviceId.trim() == other.phoneRelayDeviceId.trim() &&
+        enabled == other.enabled
+
+private fun RelayUiState.withoutRegistration(): RelayUiState =
+    RelayUiState(
+        relayUrl = relayUrl,
+        phoneName = phoneName,
+        phoneRelayDeviceId = phoneRelayDeviceId,
+        pcRelayDeviceId = pcRelayDeviceId,
+        enabled = enabled,
+        identityRotationPending = identityRotationPending,
+    )
+
+internal fun RelayUiState.withRelayDraft(draft: RelayUiState): RelayUiState {
+    val hostChanged = relayUrl.normalizedRelayUrl() != draft.relayUrl.normalizedRelayUrl()
+    val next =
+        copy(
+            relayUrl = draft.relayUrl,
+            phoneName = draft.phoneName,
+            phoneRelayDeviceId = if (hostChanged) "" else draft.phoneRelayDeviceId,
+            pcRelayDeviceId = if (hostChanged) "" else draft.pcRelayDeviceId,
+            enabled = draft.enabled,
+            directResult = null,
+            message = null,
+        )
+    return if (sameRelayRegistration(next)) next else next.withoutRegistration()
+}
+
+/** The initial client is registered. Every subsequent event socket needs a successful fresh registration. */
+internal suspend fun monitorRelayEvents(
+    policy: ExponentialBackoffReconnectionManager,
+    isCurrent: () -> Boolean,
+    register: suspend () -> RelayRegistration,
+    openEvents: suspend () -> RelayDeviceEventChannel,
+    onEvent: (RelayDeviceEvent) -> Unit,
+    onRestored: (RelayRegistration) -> Unit,
+    onDisconnected: (Boolean) -> Unit,
+) {
+    var attempt = 0
+    var reconnecting = false
+    while (isCurrent()) {
+        currentCoroutineContext().ensureActive()
+        var openedAt: Long? = null
+        val outcome =
+            runCatching {
+                val registration = if (reconnecting) register() else null
+                currentCoroutineContext().ensureActive()
+                if (!isCurrent()) return
+                val channel = openEvents()
+                try {
+                    currentCoroutineContext().ensureActive()
+                    if (!isCurrent()) return
+                    openedAt = System.currentTimeMillis()
+                    if (registration != null) onRestored(registration)
+                    channel.incoming.collect { event ->
+                        currentCoroutineContext().ensureActive()
+                        if (!isCurrent()) return@collect
+                        onEvent(event)
+                    }
+                } finally {
+                    withContext(NonCancellable) { withTimeoutOrNull(2_000L) { runCatching { channel.close() } } }
+                }
+            }.rethrowCancellation()
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent()) return
+        val now = System.currentTimeMillis()
+        attempt = policy.effectiveAttempt(attempt, now, openedAt)
+        val retry = outcome.exceptionOrNull() !is IllegalArgumentException && policy.shouldRetry(attempt, now)
+        onDisconnected(retry)
+        if (!retry) return
+        delay(policy.nextDelayMillis(attempt))
+        attempt += 1
+        reconnecting = true
+    }
+}

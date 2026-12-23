@@ -14,6 +14,8 @@ import dev.aegis.remote.android.ui.components.labelRes
 import dev.aegis.remote.android.webrtc.AndroidLocalProtocolClient
 import dev.aegis.remote.android.webrtc.AndroidVisualProtocolBridge
 import dev.aegis.remote.android.webrtc.AndroidWebRtcViewerSession
+import dev.aegis.remote.android.webrtc.activeNetworkIsCellular
+import dev.aegis.remote.android.webrtc.androidNetworkChanges
 import dev.aegis.remote.core.clipboard.ClipboardSyncDecision
 import dev.aegis.remote.core.input.RemoteInputEvent
 import dev.aegis.remote.core.model.ClipboardPayload
@@ -45,6 +47,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 internal class RemoteVisualConnectionCoordinator(
@@ -70,6 +74,8 @@ internal class RemoteVisualConnectionCoordinator(
     private val takeRelayE2eeChannel = dependencies.takeRelayE2eeChannel
     private val onProfileConnected = dependencies.onProfileConnected
     private val onIncomingClipboardText = dependencies.onIncomingClipboardText
+    private val qualityMutex = Mutex()
+    private var mobileQuality = MobileVideoQuality(cellular = false)
 
     fun prepareVisualSession() {
         val profile = state.value.profiles.firstOrNull { it.id == state.value.selectedProfileId } ?: return
@@ -105,38 +111,27 @@ internal class RemoteVisualConnectionCoordinator(
     fun setStreamingQuality(mode: QualityMode) {
         val session = context.session ?: return
         val plan = context.plan ?: return
-        val config = plan.videoConfig.forQualityMode(mode)
-        updateState { current ->
-            current.copy(
-                visual =
-                    current.visual.copy(
-                        qualityMode = mode,
-                        qualityChanging = true,
-                        message = application.getString(R.string.visual_quality_applying, application.getString(mode.labelRes())),
-                    ),
-            )
+        if (state.value.visual.qualityChanging) return
+        val label = application.getString(mode.labelRes())
+        updateState {
+            it.copy(visual = it.visual.copy(qualityChanging = true, message = application.getString(R.string.visual_quality_applying, label)))
         }
         scope.launch {
-            runCatching { session.setQuality(config) }
-                .onSuccess {
+            qualityMutex.withLock {
+                if (context.session !== session) return@launch
+                val config = mobileQuality.adjust(plan.videoConfig.forQualityMode(mode))
+                val sent = runCatching { session.setQuality(config) }.rethrowCancellation().isSuccess
+                if (context.session !== session) return@launch
+                if (sent) {
                     context.plan = plan.copy(videoConfig = config)
-                    updateState { current ->
-                        current.copy(
-                            visual =
-                                current.visual.copy(
-                                    qualityMode = mode,
-                                    qualityChanging = false,
-                                    video = config.label(),
-                                    message = application.getString(R.string.visual_quality_applied, application.getString(mode.labelRes())),
-                                ),
-                        )
-                    }
-                }.onFailure { error ->
-                    if (error is CancellationException) throw error
-                    updateState { current ->
-                        current.copy(visual = current.visual.copy(qualityChanging = false, message = application.getString(R.string.visual_quality_failed)))
-                    }
+                    context.adaptiveQualityController?.recordApplied(config)
                 }
+                updateState {
+                    val message =
+                        if (sent) application.getString(R.string.visual_quality_applied, label) else application.getString(R.string.visual_quality_failed)
+                    it.copy(visual = it.visual.copy(qualityMode = if (sent) mode else it.visual.qualityMode, qualityChanging = false, message = message))
+                }
+            }
         }
     }
 
@@ -184,9 +179,11 @@ internal class RemoteVisualConnectionCoordinator(
     internal suspend fun prepareOrStartVisualSession(
         sessionId: SessionId,
         relaySessionId: String?,
-        plan: VisualSessionPlan,
+        requestedPlan: VisualSessionPlan,
         profile: DeviceProfile,
     ): VisualStartResult {
+        val quality = MobileVideoQuality(activeNetworkIsCellular(application))
+        val plan = requestedPlan.copy(videoConfig = quality.adjust(requestedPlan.videoConfig))
         val payload = visualProtocolBridge.buildStartVisualSessionPayload(sessionId, plan.videoConfig, plan.ice)
         val channel =
             try {
@@ -213,13 +210,15 @@ internal class RemoteVisualConnectionCoordinator(
                     credentialStore.getSecret(SshCredentialsRef(credentialRef))?.toString(Charsets.UTF_8)
                 },
                 scope = scope,
+                networkChanges = androidNetworkChanges(application) { quality.cellular = it },
             )
         context.session = session
+        mobileQuality = quality
         AegisSessionService.start(application)
         context.adaptiveQualityController =
             AdaptiveQualitySessionController(
                 dataChannelClient = AndroidVisualDataChannelClient(sessionId, session),
-            )
+            ).also { it.recordApplied(plan.videoConfig) }
         context.sessionId = sessionId
         context.plan = plan
         context.renderer?.let(session::attachRenderer)
@@ -306,10 +305,11 @@ internal class RemoteVisualConnectionCoordinator(
         context.stateJob = scope.launch { observeVideoState(session, sessionId) }
         context.statsJob =
             scope.launch {
-                session.liveStats.collect { stats ->
+                session.liveStats.collect {
+                    if (context.session !== session) return@collect
+                    mobileQuality.receiver = it
                     context.lastSelectedIceRoute = session.lastValidatedIceRoute
                     context.lastSelectedPairType = session.lastValidatedIceRoute?.toConnectionRouteType()
-                    updateState { current -> current.copy(visual = current.visual.withNativeStats(stats)) }
                 }
             }
         context.protocolJob = scope.launch { observeProtocolMessages(session) }
@@ -476,27 +476,23 @@ internal class RemoteVisualConnectionCoordinator(
 
     private suspend fun applyAdaptiveQuality(message: ProtocolMessage.Stats) {
         val controller = context.adaptiveQualityController ?: return
-        val plan = context.plan ?: return
-        val profile = state.value.profiles.firstOrNull { it.id == state.value.selectedProfileId }
-        val mode = state.value.visual.qualityMode
-        val monitorId = profile?.defaultMonitorId ?: plan.videoConfig.monitorId
-        runCatching { controller.evaluateAndApply(mode, message.stats, monitorId) }
-            .onSuccess { config ->
-                if (config != null) {
-                    updateState {
-                        it.copy(
-                            visual = it.visual.copy(video = config.label(), message = application.getString(R.string.visual_adaptive_applied)),
-                        )
-                    }
-                }
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                updateState {
-                    it.copy(
-                        visual = it.visual.copy(message = application.getString(R.string.visual_quality_failed)),
-                    )
-                }
-            }
+        if (state.value.visual.qualityChanging || !state.value.visual.streaming) return
+        qualityMutex.withLock {
+            if (context.adaptiveQualityController !== controller || state.value.visual.qualityChanging) return
+            val plan = context.plan ?: return
+            val profile = state.value.profiles.firstOrNull { it.id == state.value.selectedProfileId }
+            val monitorId = profile?.defaultMonitorId ?: plan.videoConfig.monitorId
+            val mode = state.value.visual.qualityMode
+            val result =
+                runCatching {
+                    controller.evaluateAndApply(mode, message.stats, monitorId) { mobileQuality.adjust(it, message.stats) }
+                }.rethrowCancellation()
+            if (context.adaptiveQualityController !== controller) return
+            if (result.isSuccess && result.getOrNull() == null) return
+            result.getOrNull()?.let { context.plan = plan.copy(videoConfig = it) }
+            val notice = if (result.isSuccess) R.string.visual_adaptive_applied else R.string.visual_quality_failed
+            updateState { it.copy(visual = it.visual.copy(message = application.getString(notice))) }
+        }
     }
 
     private fun startSessionLiveness(

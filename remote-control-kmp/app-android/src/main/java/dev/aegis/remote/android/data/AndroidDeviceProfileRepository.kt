@@ -2,7 +2,6 @@ package dev.aegis.remote.android.data
 
 import android.content.Context
 import app.cash.sqldelight.coroutines.asFlow
-import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import dev.aegis.remote.android.db.AegisDatabase
 import dev.aegis.remote.core.model.AuthMethod
@@ -20,22 +19,40 @@ import dev.aegis.remote.core.model.RelayDeviceId
 import dev.aegis.remote.core.model.SshCredentialsRef
 import dev.aegis.remote.core.model.WakeOnLanConfig
 import dev.aegis.remote.core.storage.DeviceProfileRepository
+import dev.aegis.remote.core.storage.RecentConnectionRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import dev.aegis.remote.android.db.DeviceProfile as DeviceProfileRow
 
 class AndroidDeviceProfileRepository private constructor(
     private val database: AegisDatabase,
-) : DeviceProfileRepository {
+) : DeviceProfileRepository,
+    RecentConnectionRepository {
     override fun observeProfiles(): Flow<List<DeviceProfile>> =
         database.deviceProfileQueries
             .selectAll()
             .asFlow()
-            .mapToList(Dispatchers.IO)
-            .map { rows -> rows.map { it.toDomain() } }
+            .map { query -> query.executeAsList().map { it.toDomain() } }
+            .flowOn(Dispatchers.IO)
+
+    override suspend fun recordConnection(
+        profileId: DeviceProfileId,
+        routeType: String,
+        connectedAtEpochMillis: Long,
+    ) {
+        withContext(Dispatchers.IO) {
+            database.deviceProfileQueries.recordConnection(
+                connectedAtEpochMillis = connectedAtEpochMillis,
+                routeType = routeType,
+                profileId = profileId.value,
+            )
+        }
+    }
 
     override suspend fun getProfile(id: DeviceProfileId): DeviceProfile? =
         database.deviceProfileQueries

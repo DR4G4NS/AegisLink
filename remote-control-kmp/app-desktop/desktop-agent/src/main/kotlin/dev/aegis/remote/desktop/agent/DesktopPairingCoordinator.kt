@@ -1,6 +1,5 @@
 package dev.aegis.remote.desktop.agent
 
-import dev.aegis.remote.core.model.AEGIS_P256_AESGCM_V1
 import dev.aegis.remote.core.model.DeviceAuthorization
 import dev.aegis.remote.core.model.DevicePublicIdentity
 import dev.aegis.remote.core.model.DeviceTrustTransport
@@ -8,16 +7,14 @@ import dev.aegis.remote.core.model.RemoteDeviceId
 import dev.aegis.remote.core.model.WakeOnLanCapability
 import dev.aegis.remote.core.pairing.DeviceTrustStore
 import dev.aegis.remote.core.pairing.LocalPairedProfile
-import dev.aegis.remote.core.pairing.LocalPairingQrPayload
-import dev.aegis.remote.core.pairing.localProtocolSessionProofPayload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class DesktopPairingDependencies(
@@ -30,7 +27,7 @@ internal data class DesktopPairingDependencies(
     val pairingHostProvider: () -> String,
     val clock: () -> Long,
     val encodeQrPayload: (LocalPairingSession) -> String,
-    val onHostIdentityChanged: (DevicePublicIdentity) -> Unit,
+    val onSessionChanged: (LocalPairingSession) -> Unit,
     val refreshAuthorizedDevices: suspend (AgentLogEventCode, String, String, Map<String, String>, Throwable?) -> Unit,
     val updateState: ((DesktopAgentState) -> DesktopAgentState) -> Unit,
 )
@@ -47,7 +44,7 @@ internal class DesktopPairingCoordinator(
     private val pairingHostProvider = dependencies.pairingHostProvider
     private val clock = dependencies.clock
     private val encodeQrPayload = dependencies.encodeQrPayload
-    private val onHostIdentityChanged = dependencies.onHostIdentityChanged
+    private val onSessionChanged = dependencies.onSessionChanged
     private val updateState = dependencies.updateState
     private var qrRefreshJob: Job? = null
     private val refreshInProgress = AtomicBoolean(false)
@@ -64,22 +61,25 @@ internal class DesktopPairingCoordinator(
         var sshKeyEnrolled: Boolean = false
     }
 
+    @Synchronized
     fun approvePairing(requestId: String) {
-        if (state.value.trustStoreRecoveryRequired) return
-        val request = state.value.pendingPairingRequests.firstOrNull { it.requestId == requestId } ?: return
+        val snapshot = state.value
+        if (snapshot.trustStoreRecoveryRequired || requestId in snapshot.approvingPairingIds) return
+        val request = snapshot.pendingPairingRequests.firstOrNull { it.requestId == requestId } ?: return
         if (clock() > request.requestedAtEpochMillis + LOCAL_PAIRING_APPROVAL_TTL_MILLIS) {
             rejectExpiredPairing(requestId, request)
             return
         }
-        val input = pairingApprovalInput(request)
-        if (input == null) {
-            pairingServer.reject(requestId)
-            updateState {
-                it.copy(pendingPairingRequests = it.pendingPairingRequests.filterNot { pending -> pending.requestId == requestId })
-            }
+        val input = pairingApprovalInput(request) ?: return
+        updateState {
+            if (request !in it.pendingPairingRequests || it.trustStoreRecoveryRequired) return@updateState it
+            it.copy(approvingPairingIds = it.approvingPairingIds + requestId, pairingApprovalError = null)
+        }
+        if (requestId !in state.value.approvingPairingIds) return
+        runCatching { pairingServer.holdPendingApproval(requestId) }.onFailure { error ->
+            failApproval(request, error.approvalFailureCode(), error)
             return
         }
-        pairingServer.holdPendingApproval(requestId)
         scope.launch { approvePairingRequest(requestId, request, input) }
     }
 
@@ -117,15 +117,7 @@ internal class DesktopPairingCoordinator(
                 provisioner = requireNotNull(openSshProvisioner),
             )
         }
-        updateState {
-            it.withLog(
-                now = clock(),
-                level = "error",
-                message = "SSH-7319 Pairing approval is missing required secure bootstrap data: $missing",
-                eventCode = AgentLogEventCode.PairingApprovalFailed,
-                context = pairingLogContext(request) + ("missing" to missing),
-            )
-        }
+        failApproval(request, "SSH-7319", missing = missing)
         return null
     }
 
@@ -135,16 +127,14 @@ internal class DesktopPairingCoordinator(
         input: PairingApprovalInput,
     ) {
         val attempt = PairingApprovalAttempt()
-        val approval =
+        val authorization =
             runCatching { enrollAndApprovePairing(requestId, request, input, attempt) }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
+                .getOrElse { error ->
+                    currentCoroutineContext().ensureActive()
+                    recoverFailedPairing(request, input, attempt, error)
+                    return
                 }
-        if (approval.isSuccess) {
-            publishApprovedPairing(request, approval.getOrThrow())
-        } else {
-            recoverFailedPairing(request, input, attempt, approval.exceptionOrNull())
-        }
+        publishApprovedPairing(request, authorization)
     }
 
     private suspend fun enrollAndApprovePairing(
@@ -155,9 +145,10 @@ internal class DesktopPairingCoordinator(
     ): DeviceAuthorization {
         val bootstrap = input.provisioner.enrollAuthorizedKey(input.sshPublicKey, input.publicIdentity.deviceId.value)
         attempt.sshKeyEnrolled = true
+        val wakeAdapters = bootstrap.wakeOnLanConfigs.filter { it.capability == WakeOnLanCapability.Supported }
         val permissions =
             defaultDesktopPermissions(remote = request.remote).copy(
-                wakeOnLan = bootstrap.wakeOnLanConfigs.any { it.capability == WakeOnLanCapability.Supported },
+                wakeOnLan = wakeAdapters.isNotEmpty(),
             )
         val authorization =
             DeviceAuthorization(
@@ -183,7 +174,7 @@ internal class DesktopPairingCoordinator(
                     permissions = permissions,
                     username = bootstrap.username,
                     sshHostKeyFingerprint = bootstrap.hostKeyFingerprint,
-                    wakeOnLanAdapters = bootstrap.wakeOnLanConfigs,
+                    wakeOnLanAdapters = if (permissions.wakeOnLan) wakeAdapters else emptyList(),
                     hostIdentity = requireNotNull(pairingServerIdentityProvider()),
                 ),
         )
@@ -194,12 +185,14 @@ internal class DesktopPairingCoordinator(
         request: DesktopPairingRequest,
         authorization: DeviceAuthorization,
     ) {
-        val authorizedDevices = trustStore.listAuthorizedDevices()
+        val authorizedDevices = runCatching { trustStore.listAuthorizedDevices() }.rethrowCancellation().getOrNull()
         updateState {
+            if (request.requestId !in it.approvingPairingIds) return@updateState it
             it
                 .copy(
                     pendingPairingRequests = it.pendingPairingRequests.filterNot { pending -> pending.requestId == request.requestId },
-                    authorizedDevices = authorizedDevices,
+                    approvingPairingIds = it.approvingPairingIds - request.requestId,
+                    authorizedDevices = authorizedDevices ?: it.authorizedDevices,
                 ).withLog(
                     now = clock(),
                     level = "info",
@@ -222,21 +215,60 @@ internal class DesktopPairingCoordinator(
         request: DesktopPairingRequest,
         input: PairingApprovalInput,
         attempt: PairingApprovalAttempt,
-        error: Throwable?,
+        error: Throwable,
     ) {
-        attempt.authorization?.let { authorization ->
-            cleanupFailedPairingAuthorization(authorization, input, attempt.sshKeyEnrolled)
-        }
-        val authorizedDevices = trustStore.listAuthorizedDevices()
+        val devices =
+            attempt.authorization?.let { authorization ->
+                runCatching {
+                    cleanupFailedPairingAuthorization(authorization, input, attempt.sshKeyEnrolled)
+                    trustStore.listAuthorizedDevices()
+                }.onFailure { cleanupError ->
+                    currentCoroutineContext().ensureActive()
+                    updateState {
+                        it.withLog(
+                            now = clock(),
+                            level = "error",
+                            message = "Could not finish cleaning up a failed pairing approval",
+                            eventCode = AgentLogEventCode.PairingApprovalFailed,
+                            context = pairingLogContext(request),
+                            error = cleanupError,
+                        )
+                    }
+                }.getOrNull()
+            }
+        failApproval(request, error.approvalFailureCode(), error, devices)
+    }
+
+    private fun Throwable.approvalFailureCode(): String =
+        generateSequence(this) { it.cause }
+            .take(5)
+            .firstNotNullOfOrNull { PAIRING_SSH_ERROR_CODE.find(it.message.orEmpty())?.value }
+            ?: "PAIRING_FAILED"
+
+    private fun failApproval(
+        request: DesktopPairingRequest,
+        code: String,
+        error: Throwable? = null,
+        devices: List<DeviceAuthorization>? = null,
+        missing: String = "",
+    ) {
+        val id = request.requestId
+        runCatching { pairingServer.failApproval(id, code) }
+            .recoverCatching { pairingServer.reject(id) }
         updateState {
+            if (request !in it.pendingPairingRequests) return@updateState it
             it
-                .copy(authorizedDevices = authorizedDevices)
-                .withLog(
+                .copy(
+                    pendingPairingRequests = it.pendingPairingRequests - request,
+                    approvingPairingIds = it.approvingPairingIds - id,
+                    pairingApprovalError = code,
+                    authorizedDevices = devices ?: it.authorizedDevices,
+                ).withLog(
                     now = clock(),
                     level = "error",
-                    message = "Failed to approve pairing request from ${request.deviceName}: ${error?.message}",
+                    message = "$code Failed to approve pairing request from ${request.deviceName}",
                     eventCode = AgentLogEventCode.PairingApprovalFailed,
-                    context = pairingLogContext(request),
+                    context = pairingLogContext(request) + ("missing" to missing),
                     error = error,
                 )
         }
@@ -312,8 +344,10 @@ internal class DesktopPairingCoordinator(
         return this
     }
 
+    @Synchronized
     fun rejectPairing(requestId: String) {
-        val request = state.value.pendingPairingRequests.firstOrNull { it.requestId == requestId }
+        if (requestId in state.value.approvingPairingIds) return
+        val request = state.value.pendingPairingRequests.firstOrNull { it.requestId == requestId } ?: return
         pairingServer.reject(requestId)
         updateState {
             it
@@ -321,9 +355,9 @@ internal class DesktopPairingCoordinator(
                 .withLog(
                     now = clock(),
                     level = "warn",
-                    message = "Rejected pairing request from ${request?.deviceName ?: requestId}",
+                    message = "Rejected pairing request from ${request.deviceName}",
                     eventCode = AgentLogEventCode.PairingRequestRejected,
-                    context = request?.let(::pairingLogContext) ?: mapOf("requestId" to requestId),
+                    context = pairingLogContext(request),
                 )
         }
     }
@@ -344,11 +378,16 @@ internal class DesktopPairingCoordinator(
         scope.launch {
             runCatching { pairingServer.refreshPairingSession() }
                 .onSuccess { session ->
-                    onHostIdentityChanged(session.hostIdentity)
+                    onSessionChanged(session)
                     updateState {
                         it
                             .copy(
                                 pairingUrl = session.url,
+                                tailscaleHost = session.tailscaleHost,
+                                manualConnectionInfo =
+                                    it.manualConnectionInfo.copy(
+                                        lanHost = ManualConnectionValue(session.host, ManualConnectionValueStatus.Available),
+                                    ),
                                 pairingCode = session.pairingCode,
                                 agentFingerprint = session.agentFingerprint,
                                 pairingQrPayload = encodeQrPayload(session),

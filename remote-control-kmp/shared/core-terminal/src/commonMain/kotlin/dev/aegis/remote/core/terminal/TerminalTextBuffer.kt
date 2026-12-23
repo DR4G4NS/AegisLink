@@ -6,7 +6,7 @@ package dev.aegis.remote.core.terminal
  * the fallback scrollback surface used when a full alternate-screen terminal is not required.
  *
  * It handles cursor movement, erasing, carriage-return progress updates, OSC titles and the
- * primary/alternate screen switch. SGR colours are consumed rather than leaked as escape text.
+ * primary/alternate screen switch. The streaming API reuses unchanged lines between frames.
  */
 class TerminalTextBuffer(
     private val maxLines: Int = DEFAULT_MAX_LINES,
@@ -15,139 +15,146 @@ class TerminalTextBuffer(
         require(maxLines > 0) { "maxLines must be positive" }
     }
 
+    private val terminal = TerminalState(maxLines)
+    private var mode = ParseMode.Text
+    private val parameters = StringBuilder()
+
+    /** Stateless compatibility API. Use append and snapshot for a live PTY. */
     fun render(raw: String): String {
-        val terminal = TerminalState(maxLines)
-        var index = 0
-        while (index < raw.length) {
-            when (val char = raw[index]) {
-                ESC -> {
-                    index = consumeEscape(raw, index + 1, terminal)
+        val buffer = TerminalTextBuffer(maxLines)
+        buffer.append(raw)
+        return buffer.terminal.screen.visibleText()
+    }
+
+    fun append(
+        raw: String,
+        columns: Int = MAX_MATERIALIZED_COLUMNS,
+    ) {
+        require(columns in 1..MAX_MATERIALIZED_COLUMNS)
+        for (char in raw) {
+            when (mode) {
+                ParseMode.Text -> {
+                    consumeText(char, columns)
                 }
 
-                '\r' -> {
-                    terminal.screen.cursorColumn = 0
-                    index += 1
+                ParseMode.Escape -> {
+                    consumeEscape(char)
                 }
 
-                '\n' -> {
-                    terminal.screen.lineFeed()
-                    index += 1
+                ParseMode.Csi -> {
+                    consumeCsi(char)
                 }
 
-                '\b' -> {
-                    terminal.screen.cursorColumn = (terminal.screen.cursorColumn - 1).coerceAtLeast(0)
-                    index += 1
+                ParseMode.Osc -> {
+                    if (char == BEL) {
+                        mode = ParseMode.Text
+                    } else if (char == ESC) {
+                        mode = ParseMode.OscEscape
+                    }
                 }
 
-                '\t' -> {
-                    terminal.screen.cursorColumn =
-                        ((terminal.screen.cursorColumn / TAB_WIDTH) + 1) * TAB_WIDTH
-                    index += 1
+                ParseMode.OscEscape -> {
+                    mode = if (char == '\\' || char == BEL) ParseMode.Text else ParseMode.Osc
                 }
 
-                in '\u0000'..'\u001F', '\u007F' -> {
-                    index += 1
-                }
-
-                else -> {
-                    terminal.screen.put(char)
-                    index += 1
+                ParseMode.Charset -> {
+                    mode = ParseMode.Text
                 }
             }
         }
-        return terminal.screen.visibleText(maxLines)
     }
 
-    private fun consumeEscape(
-        raw: String,
-        start: Int,
-        terminal: TerminalState,
-    ): Int {
-        if (start >= raw.length) return raw.length
-        return when (raw[start]) {
+    fun snapshot(maxChars: Int = 32_000): TerminalFrame {
+        require(maxChars >= MAX_MATERIALIZED_COLUMNS)
+        return terminal.screen.snapshot(maxChars)
+    }
+
+    private fun consumeText(
+        char: Char,
+        columns: Int,
+    ) {
+        val screen = terminal.screen
+        when (char) {
+            ESC -> {
+                mode = ParseMode.Escape
+            }
+
+            '\r' -> {
+                screen.cursorColumn = 0
+            }
+
+            '\n' -> {
+                screen.lineFeed()
+            }
+
+            '\b' -> {
+                screen.cursorColumn -= 1
+            }
+
+            '\t' -> {
+                screen.cursorColumn = ((screen.cursorColumn / TAB_WIDTH) + 1) * TAB_WIDTH
+            }
+
+            in '\u0000'..'\u001F', '\u007F' -> {
+                Unit
+            }
+
+            else -> {
+                // The PTY counts wrapped lines in subsequent absolute cursor coordinates.
+                // Delay wrapping until a printable glyph so a trailing CR/LF advances only once.
+                if (screen.cursorColumn >= columns && !char.isLowSurrogate()) screen.lineFeed()
+                screen.put(char)
+            }
+        }
+    }
+
+    private fun consumeEscape(char: Char) {
+        mode = ParseMode.Text
+        when (char) {
             '[' -> {
-                consumeCsi(raw, start + 1, terminal)
+                parameters.clear()
+                mode = ParseMode.Csi
             }
 
             ']' -> {
-                consumeOsc(raw, start + 1)
+                mode = ParseMode.Osc
             }
 
             '7' -> {
                 terminal.screen.saveCursor()
-                start + 1
             }
 
             '8' -> {
                 terminal.screen.restoreCursor()
-                start + 1
             }
 
             'c' -> {
                 terminal.reset()
-                start + 1
             }
 
             '(', ')', '*', '+', '-', '.', '/' -> {
-                (start + 2).coerceAtMost(raw.length)
+                mode = ParseMode.Charset
             }
 
-            else -> {
-                start + 1
+            ESC -> {
+                mode = ParseMode.Escape
             }
         }
     }
 
-    private fun consumeOsc(
-        raw: String,
-        start: Int,
-    ): Int {
-        var index = start
-        while (index < raw.length) {
-            when {
-                raw[index] == BEL -> {
-                    return index + 1
-                }
-
-                raw[index] == ESC && index + 1 < raw.length && raw[index + 1] == '\\' -> {
-                    return index + 2
-                }
-
-                else -> {
-                    index += 1
-                }
-            }
+    private fun consumeCsi(char: Char) {
+        if (char.code !in CSI_FINAL_MIN..CSI_FINAL_MAX) {
+            if (parameters.length < MAX_SEQUENCE_LENGTH) parameters.append(char)
+            return
         }
-        return raw.length
+        mode = ParseMode.Text
+        if (parameters.length == MAX_SEQUENCE_LENGTH) return
+        val body = parameters.toString().removePrefix("?")
+        val values = body.substringBeforeLast(' ', body).split(';').map { it.toIntOrNull() }
+        applyCsi(char, values, parameters.startsWith("?"), terminal)
     }
 
-    private fun consumeCsi(
-        raw: String,
-        start: Int,
-        terminal: TerminalState,
-    ): Int {
-        var index = start
-        while (index < raw.length && raw[index].code !in CSI_FINAL_MIN..CSI_FINAL_MAX) {
-            index += 1
-        }
-        if (index >= raw.length) return raw.length
-
-        val body = raw.substring(start, index)
-        val privateMode = body.startsWith("?")
-        val parameters =
-            body
-                .removePrefix("?")
-                .substringBeforeLast(' ', body.removePrefix("?"))
-                .split(';')
-                .map { it.toIntOrNull() }
-        applyCsi(
-            final = raw[index],
-            parameters = parameters,
-            privateMode = privateMode,
-            terminal = terminal,
-        )
-        return index + 1
-    }
+    private enum class ParseMode { Text, Escape, Csi, Osc, OscEscape, Charset }
 
     @Suppress("CyclomaticComplexMethod")
     private fun applyCsi(
@@ -233,10 +240,8 @@ class TerminalTextBuffer(
                 }
             }
 
-            // SGR, device-status reports and mode changes do not alter the selectable fallback
-            // text. They are still consumed so their bytes never leak into the UI.
-            'm', 'n', 'r', 't', 'q' -> {
-                Unit
+            'm' -> {
+                screen.setColors(parameters)
             }
         }
     }
@@ -271,7 +276,9 @@ class TerminalTextBuffer(
         private val maxRows: Int,
         private val maxColumns: Int,
     ) {
-        private val lines = mutableListOf(mutableListOf<Char>())
+        private val lines = ArrayDeque<TerminalRow>().apply { add(TerminalRow()) }
+        private var foreground = DEFAULT_FOREGROUND
+        private var firstLine = 0L
         var cursorRow: Int = 0
             set(value) {
                 field = value.coerceIn(0, maxRows - 1)
@@ -285,21 +292,42 @@ class TerminalTextBuffer(
         private var savedCursorColumn: Int = 0
 
         fun put(char: Char) {
-            ensureRow(cursorRow)
-            val line = lines[cursorRow]
-            while (line.size < cursorColumn) line += ' '
-            if (cursorColumn == line.size) {
-                line += char
-            } else {
-                line[cursorColumn] = char
-            }
+            lines[cursorRow].put(cursorColumn, char, foreground)
             cursorColumn += 1
+        }
+
+        fun setColors(values: List<Int?>) {
+            var index = 0
+            while (index < values.size) {
+                when (val code = values[index++] ?: 0) {
+                    0, 39 -> {
+                        foreground = DEFAULT_FOREGROUND
+                    }
+
+                    in 30..37 -> {
+                        foreground = code - 30
+                    }
+
+                    in 90..97 -> {
+                        foreground = code - 90 + 8
+                    }
+
+                    38, 48 -> {
+                        val type = values.getOrNull(index++)
+                        if (type == 5 && code == 38) foreground = values.getOrNull(index)?.takeIf { it in 0..255 } ?: DEFAULT_FOREGROUND
+                        index += if (type == 2) 3 else 1
+                    }
+                }
+            }
         }
 
         fun lineFeed() {
             if (cursorRow >= maxRows - 1) {
-                if (lines.size >= maxRows) lines.removeAt(0)
-                lines.add(mutableListOf())
+                if (lines.size >= maxRows) {
+                    lines.removeFirst()
+                    firstLine++
+                }
+                lines.add(TerminalRow())
                 cursorRow = lines.lastIndex
             } else {
                 cursorRow += 1
@@ -331,7 +359,7 @@ class TerminalTextBuffer(
 
                 2, 3 -> {
                     lines.clear()
-                    lines.add(mutableListOf())
+                    lines.add(TerminalRow())
                     cursorRow = 0
                     cursorColumn = 0
                 }
@@ -339,65 +367,44 @@ class TerminalTextBuffer(
         }
 
         fun eraseLine(mode: Int) {
-            ensureRow(cursorRow)
             val line = lines[cursorRow]
             when (mode) {
-                0 -> {
-                    while (line.size > cursorColumn) line.removeLast()
-                }
-
-                1 -> {
-                    ensureColumn(line, cursorColumn)
-                    for (column in 0..cursorColumn.coerceAtMost(line.lastIndex)) {
-                        line[column] = ' '
-                    }
-                }
-
-                2 -> {
-                    line.clear()
-                }
+                0 -> line.truncate(cursorColumn)
+                1 -> line.blank(0, cursorColumn + 1)
+                2 -> line.clear()
             }
         }
 
-        fun deleteCharacters(count: Int) {
-            val line = lines[cursorRow]
-            repeat(count.coerceIn(0, line.size)) {
-                if (cursorColumn < line.size) line.removeAt(cursorColumn)
+        fun deleteCharacters(count: Int) = lines[cursorRow].delete(cursorColumn, count)
+
+        fun insertCharacters(count: Int) = lines[cursorRow].insert(cursorColumn, count, maxColumns)
+
+        fun eraseCharacters(count: Int) = lines[cursorRow].blank(cursorColumn, count)
+
+        fun visibleText(): String = lines.dropLastWhile { it.size == 0 }.joinToString("\n") { it.freeze().text }
+
+        fun snapshot(maxChars: Int): TerminalFrame {
+            val last = maxOf(cursorRow, lines.indexOfLast { it.size > 0 })
+            var first = last
+            var remaining = maxChars - lines[last].size
+            while (first > 0 && remaining > lines[first - 1].size) {
+                remaining -= lines[--first].size + 1
             }
+            return TerminalFrame(
+                lines = List(last - first + 1) { lines[first + it].freeze() },
+                cursorRow = cursorRow - first,
+                cursorColumn = cursorColumn,
+                firstLine = firstLine + first,
+            )
         }
-
-        fun insertCharacters(count: Int) {
-            val line = lines[cursorRow]
-            ensureColumn(line, cursorColumn)
-            repeat(count.coerceIn(0, maxColumns - line.size)) { line.add(cursorColumn, ' ') }
-        }
-
-        fun eraseCharacters(count: Int) {
-            val line = lines[cursorRow]
-            val end = (cursorColumn.toLong() + count.coerceAtLeast(0)).coerceAtMost(line.size.toLong()).toInt()
-            for (column in cursorColumn until end) line[column] = ' '
-        }
-
-        fun visibleText(maxLines: Int): String =
-            lines
-                .dropLastWhile { it.isEmpty() }
-                .takeLast(maxLines)
-                .joinToString("\n") { line -> line.joinToString("").trimEnd() }
 
         private fun ensureRow(row: Int) {
-            while (lines.size <= row && lines.size < maxRows) lines.add(mutableListOf())
-        }
-
-        private fun ensureColumn(
-            line: MutableList<Char>,
-            column: Int,
-        ) {
-            val boundedColumn = column.coerceAtMost(maxColumns - 1)
-            while (line.size <= boundedColumn) line += ' '
+            while (lines.size <= row && lines.size < maxRows) lines.add(TerminalRow())
         }
     }
 
     private companion object {
+        const val MAX_SEQUENCE_LENGTH = 128
         const val DEFAULT_MAX_LINES = 2_000
         const val MAX_MATERIALIZED_COLUMNS = 4_096
         const val MAX_CSI_PARAMETER = 4_096

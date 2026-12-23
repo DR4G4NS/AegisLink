@@ -108,10 +108,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -135,7 +134,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.aegis.remote.android.R
-import dev.aegis.remote.android.home.AddProfileDraft
 import dev.aegis.remote.android.home.AegisAndroidAppGraph
 import dev.aegis.remote.android.home.AndroidHomeAction
 import dev.aegis.remote.android.home.AndroidHomeScreenMode
@@ -168,6 +166,7 @@ import dev.aegis.remote.core.model.DeviceProfileId
 import dev.aegis.remote.core.model.FileEntry
 import dev.aegis.remote.core.model.FileEntryType
 import dev.aegis.remote.core.model.RouteDiagnostics
+import dev.aegis.remote.core.model.RouteHealth
 import dev.aegis.remote.core.model.WakeOnLanCapability
 import dev.aegis.remote.core.sftp.SftpPath
 import dev.aegis.remote.core.terminal.TerminalKeyStroke
@@ -203,26 +202,32 @@ internal fun LabelValue(
 internal fun OnyxTextField(
     label: String,
     value: String,
-    modifier: Modifier = Modifier.fillMaxWidth(),
+    modifier: Modifier = Modifier,
     password: Boolean = false,
     singleLine: Boolean = true,
     required: Boolean = false,
     supportingText: String? = null,
+    isError: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    enabled: Boolean = true,
     onValueChange: (String) -> Unit,
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
+        isError = isError,
+        keyboardOptions = keyboardOptions,
+        enabled = enabled,
         label = { Text(if (required) "$label *" else label) },
         supportingText =
             supportingText?.let { text ->
-                { Text(text, color = OnyxColors.OnSurfaceVariant) }
+                { Text(text, color = if (isError) OnyxColors.Error else OnyxColors.OnSurfaceVariant) }
             },
         singleLine = singleLine,
         minLines = if (singleLine) 1 else 3,
         maxLines = if (singleLine) 1 else 5,
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-        shape = RoundedCornerShape(if (singleLine) 999.dp else 14.dp),
+        shape = RoundedCornerShape(14.dp),
         colors =
             OutlinedTextFieldDefaults.colors(
                 focusedTextColor = OnyxColors.OnSurface,
@@ -235,7 +240,7 @@ internal fun OnyxTextField(
                 focusedContainerColor = OnyxColors.ContainerLowest,
                 unfocusedContainerColor = OnyxColors.ContainerLowest,
             ),
-        modifier = modifier,
+        modifier = modifier.fillMaxWidth(),
     )
 }
 
@@ -244,7 +249,7 @@ internal fun OnyxButton(
     label: String,
     icon: ImageVector,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier.fillMaxWidth(),
+    modifier: Modifier = Modifier,
     primary: Boolean = false,
     enabled: Boolean = true,
 ) {
@@ -253,14 +258,14 @@ internal fun OnyxButton(
         enabled = enabled,
         colors =
             ButtonDefaults.buttonColors(
-                containerColor = if (primary) OnyxColors.PrimaryContainer else OnyxColors.Container,
-                contentColor = if (primary) OnyxColors.OnSurfaceStrong else OnyxColors.OnSurface,
+                containerColor = if (primary) OnyxColors.Primary else OnyxColors.ContainerHigh,
+                contentColor = if (primary) OnyxColors.OnPrimary else OnyxColors.OnSurface,
                 disabledContainerColor = OnyxColors.ContainerLow,
                 disabledContentColor = OnyxColors.Outline,
             ),
-        shape = RoundedCornerShape(999.dp),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 13.dp),
-        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        modifier = modifier.fillMaxWidth(),
     ) {
         // Reserve the same space on both sides so the label stays on the
         // button's centerline even when it wraps or the translation is longer.
@@ -299,41 +304,51 @@ internal fun DiagnosticsCard(
                 DiagnosticRow(
                     stringResource(R.string.diagnostics_checking),
                     stringResource(R.string.diagnostics_checking_detail),
-                    true,
+                    null,
                 )
             } else if (diagnostics == null) {
-                DiagnosticRow(stringResource(R.string.route_lan), stringResource(R.string.diagnostics_candidate, profile.localHost.host), true)
-                DiagnosticRow(stringResource(R.string.route_vpn), profile.vpnHost?.host ?: stringResource(R.string.not_configured), profile.vpnHost != null)
-                DiagnosticRow(stringResource(R.string.route_stun_direct), stringResource(R.string.diagnostics_relay_required), profile.relayDeviceId != null)
-                DiagnosticRow(stringResource(R.string.route_turn_relay), stringResource(R.string.diagnostics_turn_fallback), profile.relayDeviceId != null)
-                DiagnosticRow(
-                    stringResource(R.string.route_reverse_relay),
-                    stringResource(R.string.diagnostics_remote_disabled),
-                    profile.remoteAccessEnabled,
-                )
+                DiagnosticRow(stringResource(R.string.route_lan), stringResource(R.string.diagnostics_candidate, profile.localHost.host), null)
+                profile.vpnHost?.let { DiagnosticRow(stringResource(R.string.route_vpn), stringResource(R.string.diagnostics_candidate, it.host), null) }
             } else {
                 diagnostics.health.forEach { health ->
-                    val reason =
-                        health.reason?.localizedStatusMessage()
-                            ?: stringResource(R.string.diagnostics_no_detail)
-                    val detail = health.latencyMs?.let { "$reason | ${it}ms" } ?: reason
-                    DiagnosticRow(
-                        label = health.routeType.displayName(),
-                        detail = detail,
-                        available = health.available,
-                    )
+                    RouteDiagnostic(profile, health)
                 }
                 DiagnosticRow(
-                    label = stringResource(R.string.diagnostics_selected),
+                    label = stringResource(if (diagnostics.selectedRoute == null) R.string.diagnostics_no_route else R.string.diagnostics_selected),
                     detail =
                         diagnostics.selectedRoute?.displayName()
-                            ?: diagnostics.failureReason?.localizedStatusMessage()
-                            ?: stringResource(R.string.diagnostics_no_route),
+                            ?: stringResource(R.string.remote_test_failed),
                     available = diagnostics.selectedRoute != null,
                 )
             }
         }
     }
+}
+
+@Composable
+private fun RouteDiagnostic(
+    profile: DeviceProfile,
+    health: RouteHealth,
+) {
+    val host =
+        when (health.routeType) {
+            ConnectionRouteType.Lan -> profile.localHost.host
+            ConnectionRouteType.Vpn -> profile.vpnHost?.host
+            else -> null
+        }
+    val detail =
+        when {
+            host != null -> stringResource(if (health.available) R.string.remote_reachable else R.string.remote_unreachable, host)
+            health.hint -> stringResource(R.string.remote_candidate)
+            health.available -> stringResource(R.string.status_connected)
+            else -> stringResource(R.string.diagnostics_no_detail)
+        }
+    val latency = health.latencyMs?.let { stringResource(R.string.remote_ms, it.coerceAtLeast(0L)) }
+    DiagnosticRow(
+        label = health.routeType.displayName(),
+        detail = listOfNotNull(detail, latency).joinToString(" · "),
+        available = health.available.takeUnless { host == null && health.hint },
+    )
 }
 
 @Composable
@@ -375,10 +390,10 @@ internal fun String.suggestedDownloadName(): String =
 internal fun DiagnosticRow(
     label: String,
     detail: String,
-    available: Boolean,
+    available: Boolean?,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        StatusDot(available)
+        if (available == null) PresenceDot(HostPresenceStatus.Unknown) else StatusDot(available)
         Spacer(Modifier.width(10.dp))
         Column {
             Text(label, color = OnyxColors.OnSurface, fontSize = 14.sp)
@@ -453,9 +468,12 @@ internal fun PresenceDot(
             Box(
                 Modifier
                     .size(8.dp)
-                    .scale(haloScale)
-                    .alpha(haloAlpha)
-                    .background(color, CircleShape),
+                    .graphicsLayer {
+                        scaleX = haloScale
+                        scaleY = haloScale
+                        alpha = haloAlpha
+                        clip = true
+                    }.background(color, CircleShape),
             )
         }
         Box(Modifier.size(8.dp).background(color, CircleShape))

@@ -12,6 +12,28 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class AegisOpenSshProvisionerTest {
+    @Test
+    fun `Windows inspector only inherits modules from its own PowerShell installation`() {
+        val shell = Path.of("WindowsPowerShell", "v1.0", "PowerShell.exe").toAbsolutePath()
+        val child = ProcessBuilder(shell.toString(), "-NoProfile")
+        val environment = child.environment()
+        environment.clear()
+        environment["PSMODULEPATH"] = "inherited-from-pwsh"
+        environment["PATH"] = "unchanged"
+
+        ProcessOpenSshCommandRunner().prepareEnvironment(child)
+
+        assertEquals(mapOf("PSModulePath" to shell.resolveSibling("Modules").toString(), "PATH" to "unchanged"), environment.toMap())
+    }
+
+    @Test
+    fun `other OpenSSH commands keep their environment`() {
+        val child = ProcessBuilder(Path.of("usr", "bin", "ssh-keygen").toAbsolutePath().toString())
+        child.environment()["PSModulePath"] = "unchanged"
+        ProcessOpenSshCommandRunner().prepareEnvironment(child)
+        assertEquals("unchanged", child.environment()["PSModulePath"])
+    }
+
     private val scripts =
         createTempDirectory("aegis-openssh-scripts").also { directory ->
             SCRIPT_NAMES.forEach { name -> Files.writeString(directory.resolve(name), "# test") }

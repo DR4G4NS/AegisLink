@@ -8,21 +8,20 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Binder
-import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import dev.aegis.remote.android.R
+import dev.aegis.remote.android.withAegisLocale
 
 class AegisSessionService : Service() {
     private val binder = SessionBinder()
 
     override fun onCreate() {
         super.onCreate()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, getString(R.string.session_notification_channel), NotificationManager.IMPORTANCE_LOW),
-            )
-        }
+        val channelName = withAegisLocale().getString(R.string.session_notification_channel)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, channelName, NotificationManager.IMPORTANCE_LOW),
+        )
     }
 
     override fun onStartCommand(
@@ -30,13 +29,14 @@ class AegisSessionService : Service() {
         flags: Int,
         startId: Int,
     ): Int {
+        val localized = withAegisLocale()
         startForeground(
             NOTIFICATION_ID,
             NotificationCompat
                 .Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(getString(R.string.session_notification_title))
-                .setContentText(getString(R.string.session_notification_text))
+                .setSmallIcon(R.drawable.aegis_monochrome)
+                .setContentTitle(localized.getString(R.string.session_notification_title))
+                .setContentText(localized.getString(R.string.session_notification_text))
                 .setOngoing(true)
                 .setSilent(true)
                 .build(),
@@ -73,11 +73,7 @@ class AegisSessionService : Service() {
         fun acquire(context: Context) {
             val app = context.applicationContext
             val intent = Intent(app, AegisSessionService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                app.startForegroundService(intent)
-            } else {
-                app.startService(intent)
-            }
+            app.startForegroundService(intent)
             synchronized(bindLock) {
                 if (!bound) {
                     bound = app.bindService(intent, connection, Context.BIND_AUTO_CREATE)

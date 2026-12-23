@@ -41,6 +41,26 @@ class AdvertisedEndpointTest {
     }
 
     @Test
+    fun existingRemoteAddressAndPortsSurviveNewLanAndTailscaleHints() {
+        val profile =
+            DeviceProfile(
+                id = DeviceProfileId("profile-1"),
+                displayName = "PC",
+                localHost = HostAddress("192.168.1.10"),
+                vpnHost = HostAddress("pc.example", 42100),
+                remoteSshPort = 2211,
+                sshPort = 22,
+                username = "ian",
+                authMethod = AuthMethod.Password,
+            ).withAdvertisedPairingUrls(listOf("https://192.168.1.12:48291", "https://100.64.0.8:48291"))
+        assertEquals("192.168.1.12", profile.localHost.host)
+        assertEquals(HostAddress("pc.example", 42100), profile.vpnHost)
+        assertEquals(listOf("192.168.1.12", "pc.example"), profile.advertisedEndpoints.map { it.host.host })
+        assertEquals(2211, profile.remoteSshPort)
+        assertEquals(AdvertisedEndpointKind.Vpn, classifyAdvertisedHost("100.1.2.3"))
+    }
+
+    @Test
     fun withAdvertisedPairingUrlsStoresVpnWithoutChangingTrustRoot() {
         val profile =
             DeviceProfile(

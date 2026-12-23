@@ -82,12 +82,12 @@ tree.
 
 1. Verify Authenticode and checksums on the release Setup.
 2. Install on clean Windows 10/11 x64 and confirm a single expected UAC flow.
-3. Confirm `AegisOpenSSH` is running on 48222 and the UI exposes the real SSH
-   host-key fingerprint.
-4. Scan QR payload v3, verify expiry/one-use behavior, and approve the Android
-   P-256 identity visibly on Windows.
-5. Confirm Android created a complete pinned profile without manual IP, port,
-   user, password, or fingerprint entry.
+3. Confirm `AegisOpenSSH` is running on 48222 and obtain its host-key
+   fingerprint from the installed service for comparison.
+4. [Scan the QR on Home](../app-android/README.md#link-a-computer), verify
+   expiry and single use, and approve the Android identity on Windows.
+5. Confirm Android saved a complete profile without asking for connection
+   details. Check that the saved SSH pin matches the service fingerprint.
 6. Verify first frame, real stats, input, bounded clipboard, terminal shell,
    SFTP list/upload/download/cancel, reconnect, and revoke.
 7. Verify the revoked device loses active control and its marked SSH key.

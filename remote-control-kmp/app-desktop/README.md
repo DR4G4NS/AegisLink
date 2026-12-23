@@ -8,11 +8,42 @@ Native packages are configured as MSI on Windows and Deb/Rpm on Linux. Each
 package includes the application JVM. A package must be built on its target
 operating system.
 
+## Control Android from your PC
+
+1. Open **Android** in Aegis. The Windows x64 package includes scrcpy 5.1
+   and ADB. No separate installation or download is needed at runtime.
+2. Enable USB debugging on your phone, connect it and authorize this PC
+   on the phone. An Aegis QR pairing grants no ADB access. Existing wireless
+   ADB connections appear in the same list. Use **Refresh** after approval.
+3. Select **Control** for the phone you want. On Windows, choose **+ Add**
+   for each additional phone. Click a screen to use the mouse and keyboard.
+   Its toolbar has Back, Home, Recent apps and Full screen. In full screen,
+   use the button above the right-side controls to return to the grid.
+4. Close a screen with its × button. The tray can stop all Android sessions
+   launched by Aegis. Hiding Aegis keeps them running. Exiting ends them.
+
+Each screen uses a [specific ADB serial](https://github.com/Genymobile/scrcpy/blob/v5.1/doc/connection.md).
+Audio and automatic clipboard synchronization are off. Streams are limited
+to 1600 pixels on the longest side and 60 fps. The PC remote-input switch
+applies to incoming Aegis control. Revoke USB debugging authorizations on
+the phone when you no longer trust the PC.
+
+Linux x86_64 uses separate scrcpy windows. The in-app grid uses Windows
+native window hosting. No Android control is exposed over the Aegis protocol.
+
+### Building with scrcpy
+
+Desktop run and package tasks verify the [official archive](https://github.com/Genymobile/scrcpy/releases/tag/v5.1)
+against a pinned SHA-256 before extracting it. For an offline build, put
+`scrcpy-win64-v5.1.zip` or `scrcpy-linux-x86_64-v5.1.tar.gz` in
+`remote-control-kmp/build/downloads/`. Use `-PbundleScrcpy=false` to build
+without Android control. Unit tests do not require the archive or a phone.
+
 ## Platform support
 
 | Capability | Windows 10/11 x64 | Linux x86_64, X11 | Linux x86_64, Wayland |
 | --- | --- | --- | --- |
-| WebRTC desktop video | Native Desktop Duplication | Native webrtc-java 0.14 X11 capture | Native Portal/PipeWire bridge with visible consent |
+| WebRTC desktop video | Native Desktop Duplication | Native webrtc-java 0.17 X11 capture | Native Portal/PipeWire bridge with visible consent |
 | Monitor enumeration/selection | Native source IDs matched fail-closed to AWT geometry | Native X11 source IDs matched fail-closed to AWT geometry | Full-screen portal stream; monitor changes require a new consent session |
 | Pointer/keyboard input | SendInput | `xdotool` through XTEST | `ydotool` only when its client and an existing accessible `ydotoold` socket pass the runtime probe |
 | Text clipboard | Native AWT bridge | `xclip` | `wl-copy` and `wl-paste` from `wl-clipboard` |
@@ -105,8 +136,9 @@ The capability report must not label either software key as a non-exportable
 platform key. Trust records are protected by the corresponding user-scoped
 platform facility.
 
-Pairing requires a valid signed QR v3 capability, a fresh one-use token, and
-visible approval. Revocation closes active authorization and removes only the
+[Pairing a phone](../app-android/README.md#link-a-computer) requires scanning
+the current signed, single-use QR code on **Home** and approving the request
+on the desktop. Revocation closes active authorization and removes only the
 revoked device's exactly tagged SSH public key.
 
 Remote signaling/control is allowed only through an approved session.

@@ -2,183 +2,88 @@
 
 package dev.aegis.remote.android.ui.profiles
 
-import android.app.Application
-import android.content.Context
-import android.content.res.Configuration
-import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AssignmentTurnedIn
-import androidx.compose.material.icons.outlined.CloudDownload
-import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.InsertDriveFile
-import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Lan
-import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SettingsEthernet
-import androidx.compose.material.icons.outlined.Sort
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import dev.aegis.remote.android.R
-import dev.aegis.remote.android.home.AddProfileDraft
-import dev.aegis.remote.android.home.AegisAndroidAppGraph
 import dev.aegis.remote.android.home.AndroidHomeAction
-import dev.aegis.remote.android.home.AndroidHomeScreenMode
-import dev.aegis.remote.android.home.AndroidHomeUiState
-import dev.aegis.remote.android.home.AndroidHomeViewModel
-import dev.aegis.remote.android.home.AndroidHomeViewModelFactory
-import dev.aegis.remote.android.home.ClipboardUiState
 import dev.aegis.remote.android.home.HostPresence
 import dev.aegis.remote.android.home.HostPresenceStatus
-import dev.aegis.remote.android.home.LocalPairingDraft
-import dev.aegis.remote.android.home.LocalPairingStage
-import dev.aegis.remote.android.home.RelayUiState
-import dev.aegis.remote.android.home.RemoteInputUiState
-import dev.aegis.remote.android.home.SftpUiState
 import dev.aegis.remote.android.home.SshHealthUiState
-import dev.aegis.remote.android.home.TerminalUiState
-import dev.aegis.remote.android.home.VisualPointerPosition
-import dev.aegis.remote.android.home.VisualUiState
 import dev.aegis.remote.android.home.WolUiState
 import dev.aegis.remote.android.ui.components.DiagnosticsCard
-import dev.aegis.remote.android.ui.components.EmptyActionCard
 import dev.aegis.remote.android.ui.components.OnyxButton
 import dev.aegis.remote.android.ui.components.PresenceDot
 import dev.aegis.remote.android.ui.components.label
-import dev.aegis.remote.android.ui.components.labelRes
 import dev.aegis.remote.android.ui.components.localizedStatusMessage
-import dev.aegis.remote.android.ui.pairing.LiveQrScanner
-import dev.aegis.remote.android.ui.theme.AegisTheme
 import dev.aegis.remote.android.ui.theme.OnyxColors
-import dev.aegis.remote.core.input.KeyCode
-import dev.aegis.remote.core.input.MouseButtonType
-import dev.aegis.remote.core.model.AuthMethod
-import dev.aegis.remote.core.model.ConnectionRouteType
+import dev.aegis.remote.android.wol.wakeDestinationOrNull
 import dev.aegis.remote.core.model.DeviceProfile
 import dev.aegis.remote.core.model.DeviceProfileId
-import dev.aegis.remote.core.model.FileEntry
-import dev.aegis.remote.core.model.FileEntryType
 import dev.aegis.remote.core.model.RouteDiagnostics
-import dev.aegis.remote.core.model.WakeOnLanCapability
-import dev.aegis.remote.core.sftp.SftpPath
-import dev.aegis.remote.core.terminal.TerminalKeyStroke
-import dev.aegis.remote.core.terminal.TerminalTextBuffer
-import dev.aegis.remote.core.terminal.TerminalViewportMetrics
-import dev.aegis.remote.core.terminal.TerminalViewportSizer
-import org.webrtc.EglBase
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
-import java.text.DateFormat
-import java.util.Date
-import java.util.Locale
-import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
 
 @Composable
 internal fun ProfileList(
@@ -186,7 +91,22 @@ internal fun ProfileList(
     dispatch: (AndroidHomeAction) -> Unit,
     errorMessage: String? = null,
     presenceOf: (DeviceProfileId) -> HostPresence = { HostPresence() },
+    showAddresses: Boolean = true,
+    recentFirst: Boolean = false,
 ) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val showSearch = profiles.size >= 4 || query.isNotEmpty()
+    val addComputer = { dispatch(AndroidHomeAction.ShowLocalPairing) }
+    val visible =
+        remember(profiles, query, showAddresses, recentFirst) {
+            val term = query.trim()
+            val matches =
+                profiles.filter {
+                    it.displayName.contains(term, ignoreCase = true) ||
+                        (showAddresses && it.localHost.host.contains(term, ignoreCase = true))
+                }
+            if (recentFirst) matches.sortedByDescending { it.lastConnectedAtEpochMillis } else matches
+        }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp),
@@ -202,50 +122,86 @@ internal fun ProfileList(
                 )
             }
         }
-        item {
-            PairingHeroCard(
-                onScan = { dispatch(AndroidHomeAction.ShowLocalPairing) },
-                onManual = { dispatch(AndroidHomeAction.ShowAddProfile) },
-            )
-        }
-        item {
-            Text(
-                text = stringResource(if (profiles.isEmpty()) R.string.computers_section_empty else R.string.computers_section),
-                color = OnyxColors.OnSurfaceVariant,
-                style = MaterialTheme.typography.labelMedium,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).semantics { heading() },
-            )
-        }
         if (profiles.isEmpty()) {
-            item {
-                EmptyActionCard(
-                    title = stringResource(R.string.no_computers_title),
-                    description = stringResource(R.string.no_computers_message),
-                    actionLabel = stringResource(R.string.scan_qr),
-                    onAction = { dispatch(AndroidHomeAction.ShowLocalPairing) },
-                )
-            }
+            item { PairingHeroCard(addComputer) }
         } else {
-            items(profiles, key = { it.id.value }) { profile ->
+            item {
+                val online = profiles.count { presenceOf(it.id).status == HostPresenceStatus.Online }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.computers_section),
+                        color = OnyxColors.OnSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                    )
+                    Text(
+                        stringResource(R.string.home_online_count, online, profiles.size),
+                        color = if (online > 0) OnyxColors.Primary else OnyxColors.OnSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.End,
+                    )
+                    if (showSearch) {
+                        IconButton(onClick = addComputer) {
+                            Icon(
+                                Icons.Outlined.QrCodeScanner,
+                                contentDescription = stringResource(R.string.screen_pair_title),
+                                tint = OnyxColors.Primary,
+                            )
+                        }
+                    }
+                }
+            }
+            if (showSearch) {
+                item {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text(stringResource(R.string.home_search)) },
+                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.sftp_clear_search))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            if (visible.isEmpty()) {
+                item { Text(stringResource(R.string.home_no_match), color = OnyxColors.OnSurfaceVariant) }
+            }
+            items(visible, key = { it.id.value }) { profile ->
                 ProfileCard(
                     profile = profile,
                     presence = presenceOf(profile.id),
+                    showAddress = showAddresses,
                     onClick = { dispatch(AndroidHomeAction.SelectProfile(profile.id)) },
                 )
+            }
+            if (!showSearch) {
+                item {
+                    OnyxButton(
+                        label = stringResource(R.string.screen_pair_title),
+                        icon = Icons.Outlined.QrCodeScanner,
+                        onClick = addComputer,
+                        primary = false,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-internal fun PairingHeroCard(
-    onScan: () -> Unit,
-    onManual: () -> Unit,
-) {
+private fun PairingHeroCard(onScan: () -> Unit) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        shape = RoundedCornerShape(0.dp),
+        colors = CardDefaults.cardColors(containerColor = OnyxColors.ContainerLow),
+        shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -257,7 +213,7 @@ internal fun PairingHeroCard(
                 modifier = Modifier.size(48.dp).background(OnyxColors.PrimaryContainer, RoundedCornerShape(24.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, tint = OnyxColors.OnSurfaceStrong)
+                Icon(Icons.Outlined.Computer, contentDescription = null, tint = OnyxColors.OnPrimaryContainer)
             }
             Text(
                 stringResource(R.string.pairing_hero_title),
@@ -274,21 +230,6 @@ internal fun PairingHeroCard(
                 modifier = Modifier.fillMaxWidth(),
             )
             OnyxButton(stringResource(R.string.scan_qr), Icons.Outlined.QrCodeScanner, onClick = onScan, primary = true)
-            Button(
-                onClick = onManual,
-                colors =
-                    ButtonDefaults.buttonColors(
-                        containerColor = Color.Transparent,
-                        contentColor = OnyxColors.OnSurfaceVariant,
-                    ),
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(24.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.advanced_ssh_action), textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
-                Spacer(Modifier.width(32.dp))
-            }
         }
     }
 }
@@ -299,45 +240,59 @@ internal fun ProfileCard(
     profile: DeviceProfile,
     onClick: () -> Unit,
     presence: HostPresence = HostPresence(),
+    showAddress: Boolean = true,
 ) {
+    val online = presence.status == HostPresenceStatus.Online
     Card(
         onClick = onClick,
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        shape = RoundedCornerShape(0.dp),
-        modifier =
-            Modifier
-                .fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = OnyxColors.ContainerLow),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
+            modifier = Modifier.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                modifier = Modifier.size(44.dp).background(OnyxColors.Container, RoundedCornerShape(22.dp)),
+                modifier =
+                    Modifier.size(44.dp).background(
+                        if (online) OnyxColors.PrimaryContainer else OnyxColors.ContainerHigh,
+                        RoundedCornerShape(14.dp),
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.Computer, contentDescription = null, tint = OnyxColors.OnSurface)
+                Icon(Icons.Outlined.Computer, contentDescription = null, tint = if (online) OnyxColors.OnPrimaryContainer else OnyxColors.OnSurface)
             }
             Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(profile.displayName, color = OnyxColors.OnSurfaceStrong, style = MaterialTheme.typography.titleMedium)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    profile.localHost.host,
-                    color = OnyxColors.OnSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
+                    profile.displayName,
+                    color = OnyxColors.OnSurfaceStrong,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                if (showAddress) {
+                    Text(
+                        profile.localHost.host,
+                        color = OnyxColors.OnSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PresenceDot(presence.status)
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "${presence.label()} · ${profile.readinessLabel()}",
+                        presence.label(),
                         color = presence.labelColor(),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
-            Icon(Icons.Outlined.Link, contentDescription = null, tint = OnyxColors.OnSurfaceVariant)
+            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = OnyxColors.OnSurfaceVariant)
         }
     }
 }
@@ -388,15 +343,17 @@ internal fun ProfileDetail(
             )
         }
         item {
+            DeviceActionCard(
+                stringResource(R.string.action_screen),
+                stringResource(if (profile.permissions.input) R.string.action_screen_detail else R.string.home_view_only),
+                Icons.Outlined.DesktopWindows,
+                enabled = profile.permissions.visual,
+                primary = true,
+                modifier = Modifier.fillMaxWidth(),
+            ) { dispatch(AndroidHomeAction.PrepareVisualSession) }
+        }
+        item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DeviceActionCard(
-                    stringResource(R.string.action_screen),
-                    stringResource(R.string.action_screen_detail),
-                    Icons.Outlined.DesktopWindows,
-                    enabled = profile.permissions.visual,
-                    primary = true,
-                    modifier = Modifier.weight(1f),
-                ) { dispatch(AndroidHomeAction.PrepareVisualSession) }
                 DeviceActionCard(
                     stringResource(R.string.action_terminal),
                     stringResource(if (sshReady) R.string.action_open_ssh else R.string.action_configure_ssh),
@@ -406,10 +363,6 @@ internal fun ProfileDetail(
                 ) {
                     dispatch(if (sshReady) AndroidHomeAction.StartTerminal else AndroidHomeAction.EditSelectedProfile)
                 }
-            }
-        }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 DeviceActionCard(
                     stringResource(R.string.action_files),
                     stringResource(if (sshReady) R.string.action_explore_sftp else R.string.action_configure_ssh),
@@ -419,13 +372,6 @@ internal fun ProfileDetail(
                 ) {
                     dispatch(if (sshReady) AndroidHomeAction.StartSftp else AndroidHomeAction.EditSelectedProfile)
                 }
-                DeviceActionCard(
-                    stringResource(R.string.action_control),
-                    stringResource(R.string.action_mouse_keyboard),
-                    Icons.Outlined.Mouse,
-                    enabled = profile.permissions.input,
-                    modifier = Modifier.weight(1f),
-                ) { dispatch(AndroidHomeAction.PrepareVisualSession) }
             }
         }
         item {
@@ -439,56 +385,40 @@ internal fun ProfileDetail(
                 ) { dispatch(AndroidHomeAction.ShowClipboard) }
                 DeviceActionCard(
                     stringResource(R.string.action_power_on),
-                    if (wakeOnLan.sending) stringResource(R.string.action_sending) else stringResource(R.string.wol_action_detail),
+                    stringResource(
+                        when {
+                            wakeOnLan.sending && wakeOnLan.packetSent -> R.string.wake_wait
+                            wakeOnLan.sending -> R.string.action_sending
+                            !profile.permissions.wakeOnLan -> R.string.wake_no_permission
+                            profile.wakeOnLanConfig?.wakeDestinationOrNull() == null -> R.string.wake_not_ready
+                            else -> R.string.wol_action_detail
+                        },
+                    ),
                     Icons.Outlined.PowerSettingsNew,
-                    enabled =
-                        profile.permissions.wakeOnLan &&
-                            profile.wakeOnLanConfig?.capability == WakeOnLanCapability.Supported &&
-                            !wakeOnLan.sending,
+                    enabled = profile.permissions.wakeOnLan && profile.wakeOnLanConfig?.wakeDestinationOrNull() != null && !wakeOnLan.busy,
                     modifier = Modifier.weight(1f),
                 ) { dispatch(AndroidHomeAction.SendWakeOnLan) }
             }
         }
-        if (profile.permissions.wakeOnLan && profile.availableWakeOnLanConfigs.isNotEmpty()) {
+        wakeOnLan.message?.let { message ->
             item {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .background(OnyxColors.ContainerLow, RoundedCornerShape(12.dp))
-                            .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(stringResource(R.string.wol_adapter), color = OnyxColors.OnSurface, fontWeight = FontWeight.SemiBold)
-                    profile.availableWakeOnLanConfigs.forEach { config ->
-                        val selected = config == profile.wakeOnLanConfig
-                        val adapterLabel = config.adapterName ?: config.adapterId ?: config.macAddress.value
-                        Button(
-                            onClick = { dispatch(AndroidHomeAction.SelectWakeOnLanAdapter(config)) },
-                            enabled = config.capability == WakeOnLanCapability.Supported && !wakeOnLan.sending,
-                            colors =
-                                ButtonDefaults.buttonColors(
-                                    containerColor =
-                                        if (selected) OnyxColors.PrimaryContainer else OnyxColors.ContainerHigh,
-                                ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Text(
-                                    "${if (selected) "✓ " else ""}$adapterLabel — ${stringResource(config.capability.labelRes())}",
-                                    color = OnyxColors.OnSurface,
-                                )
-                                Text(
-                                    "${config.macAddress.value} · ${config.broadcastAddress}:${config.port}" +
-                                        config.capabilityReason?.let { " · $it" }.orEmpty(),
-                                    color = OnyxColors.OnSurfaceVariant,
-                                    fontSize = 11.sp,
-                                )
-                            }
-                        }
-                    }
-                }
+                InfoBanner(
+                    stringResource(R.string.action_power_on),
+                    message,
+                    Icons.Outlined.PowerSettingsNew,
+                    error = wakeOnLan.error,
+                )
+            }
+        }
+        if (profile.permissions.wakeOnLan) {
+            item { WakeAdapters(profile, wakeOnLan.busy, dispatch) }
+        } else {
+            item {
+                Text(
+                    stringResource(R.string.wake_setup_help),
+                    color = OnyxColors.OnSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
         if (!sshReady && (profile.permissions.terminal || profile.permissions.sftp)) {
@@ -500,41 +430,45 @@ internal fun ProfileDetail(
                 )
             }
         }
-        if (sshReady && (profile.permissions.terminal || profile.permissions.sftp)) {
+        if (sshReady && profile.permissions.terminal && profile.permissions.sftp) {
             item {
+                val subtitle =
+                    when {
+                        sshHealth.checking -> {
+                            stringResource(R.string.ssh_check_running)
+                        }
+
+                        sshHealth.healthy == false -> {
+                            stringResource(R.string.ssh_check_retry, sshHealth.message ?: stringResource(R.string.ssh_health_failed))
+                        }
+
+                        else -> {
+                            sshHealth.message ?: stringResource(R.string.ssh_health_idle)
+                        }
+                    }
                 SettingsActionRow(
                     stringResource(R.string.ssh_health_title),
-                    stringResource(if (sshHealth.checking) R.string.ssh_health_checking else R.string.ssh_health_idle),
+                    subtitle,
                     Icons.Outlined.AssignmentTurnedIn,
+                    enabled = !sshHealth.checking,
+                    retry = sshHealth.healthy == false,
                 ) {
-                    if (!sshHealth.checking) dispatch(AndroidHomeAction.CheckSshHealth)
+                    dispatch(AndroidHomeAction.CheckSshHealth)
                 }
             }
         }
-        sshHealth.message?.let { healthMessage ->
-            item {
-                InfoBanner(
-                    title = stringResource(R.string.ssh_health_title),
-                    message = healthMessage.localizedStatusMessage(),
-                    icon = Icons.Outlined.AssignmentTurnedIn,
-                    error = sshHealth.healthy == false,
-                )
-            }
-        }
-        wakeOnLan.message?.let { message ->
-            item {
-                InfoBanner(
-                    stringResource(R.string.action_power_on),
-                    message.localizedStatusMessage(),
-                    Icons.Outlined.PowerSettingsNew,
-                    error = !wakeOnLan.packetSent,
-                )
-            }
+        item {
+            Text(
+                stringResource(R.string.home_connection_settings),
+                color = OnyxColors.OnSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(start = 4.dp, top = 4.dp).semantics { heading() },
+            )
         }
         item {
             SettingsActionRow(
                 stringResource(R.string.remote_access),
-                stringResource(R.string.relay_stun_turn),
+                profile.vpnHost?.host ?: stringResource(R.string.relay_stun_turn),
                 Icons.Outlined.SettingsEthernet,
             ) {
                 dispatch(AndroidHomeAction.ShowRelay)
@@ -607,24 +541,27 @@ internal fun DeviceSummaryCard(
     presence: HostPresence = HostPresence(),
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        shape = RoundedCornerShape(0.dp),
+        colors = CardDefaults.cardColors(containerColor = OnyxColors.ContainerLow),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(Modifier.padding(vertical = 8.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(44.dp).background(OnyxColors.ContainerHigh, RoundedCornerShape(22.dp)),
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Outlined.Computer, contentDescription = null, tint = OnyxColors.Primary) }
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(profile.localHost.host, color = OnyxColors.OnSurface, fontFamily = FontFamily.Monospace)
-                Text(profile.readinessLabel(), color = OnyxColors.OnSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(presence.label(), color = presence.labelColor(), style = MaterialTheme.typography.labelMedium)
-                Spacer(Modifier.width(6.dp))
-                PresenceDot(presence.status)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PresenceDot(presence.status)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "${presence.label()} · ${profile.readinessLabel()}",
+                        color = OnyxColors.OnSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
     }
@@ -640,7 +577,7 @@ internal fun DeviceActionCard(
     primary: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val container = if (primary && enabled) OnyxColors.PrimaryContainer else Color.Transparent
+    val container = if (primary && enabled) OnyxColors.PrimaryContainer else OnyxColors.ContainerLow
     Column(
         modifier =
             modifier
@@ -648,14 +585,14 @@ internal fun DeviceActionCard(
                 .background(container)
                 .border(1.dp, if (primary && enabled) OnyxColors.PrimaryContainer else OnyxColors.Hairline, RoundedCornerShape(14.dp))
                 .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
             icon,
             contentDescription = null,
-            tint = if (enabled) OnyxColors.OnSurfaceStrong else OnyxColors.Outline,
+            tint = if (enabled) OnyxColors.Primary else OnyxColors.Outline,
         )
         Text(
             title,
@@ -666,7 +603,12 @@ internal fun DeviceActionCard(
         )
         Text(
             subtitle,
-            color = if (enabled) OnyxColors.OnSurfaceVariant else OnyxColors.Outline,
+            color =
+                when {
+                    !enabled -> OnyxColors.Outline
+                    primary -> OnyxColors.OnPrimaryContainer
+                    else -> OnyxColors.OnSurfaceVariant
+                },
             style = MaterialTheme.typography.bodySmall,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
@@ -679,6 +621,8 @@ internal fun SettingsActionRow(
     title: String,
     subtitle: String,
     icon: ImageVector,
+    enabled: Boolean = true,
+    retry: Boolean = false,
     onClick: () -> Unit,
 ) {
     Row(
@@ -686,18 +630,25 @@ internal fun SettingsActionRow(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
+                .background(OnyxColors.ContainerLow)
                 .border(1.dp, OnyxColors.Hairline, RoundedCornerShape(14.dp))
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(16.dp),
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = OnyxColors.OnSurfaceVariant)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = OnyxColors.OnSurface, style = MaterialTheme.typography.titleMedium)
-            Text(subtitle, color = OnyxColors.OnSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(subtitle, color = if (retry) OnyxColors.Warning else OnyxColors.OnSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
-        Icon(Icons.Outlined.Link, contentDescription = null, tint = OnyxColors.Outline)
+        if (enabled) {
+            Icon(
+                if (retry) Icons.Outlined.Refresh else Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = if (retry) OnyxColors.Primary else OnyxColors.Outline,
+            )
+        }
     }
 }
 

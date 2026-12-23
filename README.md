@@ -1,20 +1,29 @@
 # AegisLink
 
-Control your Windows PC from Android, with visible device approval and an open-source codebase.
+Control a Windows or Linux computer from Android, or use scrcpy on the computer to control authorized Android devices.
 
-[Website](https://dr4g4ns.github.io/AegisLink-web/) · [Documentation](remote-control-kmp/docs/README.md) · [Build instructions](remote-control-kmp/README.md) · [Release status](STATUS.md)
+[Try the demo](https://dr4g4ns.github.io/DR4-Utilities/#aegislink) · [Downloads](https://github.com/DR4G4NS/AegisLink/releases) · [Documentation](remote-control-kmp/docs/README.md) · [Build instructions](remote-control-kmp/README.md) · [Release status](STATUS.md)
 
 AegisLink is the public source repository for **Aegis Remote Control**. The application name and package IDs remain Aegis so existing installations and device identities keep working.
 
 ## What you can do
 
-- Pair Android with a visible Windows host using a signed, short-lived QR code and approval on the PC.
+- [Link a computer](remote-control-kmp/app-android/README.md#link-a-computer) by scanning its signed QR code in Aegis for Android and approving the phone on the PC.
 - View the desktop and control the mouse and keyboard through WebRTC.
+- Control several phones and tablets inside Aegis on Windows with [built-in scrcpy 5.1 and ADB](remote-control-kmp/app-desktop/README.md#control-android-from-your-pc).
 - Use an SSH terminal and SFTP with pinned host keys.
 - Enable bounded text clipboard sharing and manage approved devices.
 - Connect over a local network or an explicitly configured reachable remote route. See [remote access](remote-control-kmp/docs/REMOTE_ACCESS.md).
 
-Linux host code is also included. Platform support and tested paths are recorded separately in the documentation.
+## Which device controls which?
+
+| Controller | Target | Start here |
+| --- | --- | --- |
+| Android | Windows 10/11 x64 or Linux x86_64 | Open Aegis on the computer. In Android, scan its pairing QR and approve the request on the computer. On Wayland, grant access to the screen through the portal. |
+| Windows or Linux | Android | Enable and authorize Android debugging for that computer. Use scrcpy in the integrated grid on Windows or in separate windows on Linux. |
+| Android | Files on a computer | Configure the SSH service, verify the server identity, and use SFTP for files or SSH for a terminal. |
+
+See the [platform support matrix](remote-control-kmp/app-desktop/README.md) for X11 and Wayland differences.
 
 ## Availability
 
@@ -45,8 +54,6 @@ On Linux, use `./gradlew`. Full prerequisites, tests, packaging and remote setup
 | `remote-control-kmp/relay-server` | Optional relay infrastructure |
 | `remote-control-kmp/packaging` | Desktop packaging and installation |
 | `.github/workflows` | CI, analysis and signed release gates |
-
-The website has its own repository: [AegisLink-web](https://github.com/DR4G4NS/AegisLink-web).
 
 ## Contribute
 

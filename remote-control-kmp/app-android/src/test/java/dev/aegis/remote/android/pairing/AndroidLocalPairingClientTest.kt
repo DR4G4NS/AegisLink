@@ -8,10 +8,16 @@ import dev.aegis.remote.core.pairing.LocalPairingResponse
 import dev.aegis.remote.core.pairing.LocalPairingStatusResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import java.net.SocketTimeoutException
 import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.util.Base64
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -20,6 +26,45 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AndroidLocalPairingClientTest {
+    @Test
+    fun pinnedTrustManagerRejectsEmptyServerChainAndNeverAuthenticatesClients() {
+        val trust = pinnedCertificateTrustManager(Base64.getEncoder().encodeToString(ByteArray(32)))
+        assertFailsWith<CertificateException> { trust.checkServerTrusted(emptyArray(), "RSA") }
+        assertFailsWith<CertificateException> { trust.checkClientTrusted(emptyArray(), "RSA") }
+    }
+
+    @Test
+    fun pinRequiresTheExactLeafEvenWhenTheKeyIsReused() {
+        // Two self-signed test certificates with the same EC key and different validity periods.
+        val original =
+            certificate(
+                "MIIBHTCBxaADAgECAgkAzzh0KYM9FekwCgYIKoZIzj0EAwIwFTETMBEGA1UEAxMKQWVnaXMgdGVzdDAe" +
+                    "Fw0yMDAxMDEwMDAwMDBaFw00MDAxMDEwMDAwMDBaMBUxEzARBgNVBAMTCkFlZ2lzIHRlc3QwWTATBgcq" +
+                    "hkjOPQIBBggqhkjOPQMBBwNCAARzYcF6K95z1vp6CdFKEcy99Alr6+OYalPw9EJfDwI2Xk5tod3fVU+l" +
+                    "SkRhRuZ0RRGet0FmFThtjZWXYAyWvZCHMAoGCCqGSM49BAMCA0cAMEQCIEpAXMkQWs/luB3TIIdDqgZ+" +
+                    "j6O+W4mbQFqopLsmXeNxAiBc48FkZFuDCFwF3szYnPEwVikCrVRmWrrlxkf4V5Efbg==",
+            )
+        val reissued =
+            certificate(
+                "MIIBHzCBxaADAgECAgkAzscJSRvLk1gwCgYIKoZIzj0EAwIwFTETMBEGA1UEAxMKQWVnaXMgdGVzdDAe" +
+                    "Fw0yMDAxMDEwMDAwMDBaFw00MTAxMDEwMDAwMDBaMBUxEzARBgNVBAMTCkFlZ2lzIHRlc3QwWTATBgcq" +
+                    "hkjOPQIBBggqhkjOPQMBBwNCAARzYcF6K95z1vp6CdFKEcy99Alr6+OYalPw9EJfDwI2Xk5tod3fVU+l" +
+                    "SkRhRuZ0RRGet0FmFThtjZWXYAyWvZCHMAoGCCqGSM49BAMCA0kAMEYCIQCFt/bhh10RjV7PdZ/EgThs" +
+                    "BnxgrPiwzWYCBNatUE5Z6AIhAO7XRlpuPRIUwGYhm+TXR0gu2+GYHvpN6D0somSS9mGd",
+            )
+        assertTrue(original.publicKey.encoded.contentEquals(reissued.publicKey.encoded))
+        val digest = MessageDigest.getInstance("SHA-256").digest(original.encoded)
+        val trust = pinnedCertificateTrustManager(Base64.getEncoder().encodeToString(digest))
+        trust.checkServerTrusted(arrayOf(original), "ECDHE_ECDSA")
+        assertFailsWith<CertificateException> { trust.checkServerTrusted(arrayOf(reissued, original), "ECDHE_ECDSA") }
+        assertFailsWith<CertificateException> { trust.checkClientTrusted(arrayOf(original), "EC") }
+    }
+
+    private fun certificate(derBase64: String): X509Certificate {
+        val data = Base64.getDecoder().decode(derBase64).inputStream()
+        return CertificateFactory.getInstance("X.509").generateCertificate(data) as X509Certificate
+    }
+
     @Test
     fun acceptsOnlyLocalBaseUrls() {
         assertEquals("https://192.168.1.20:48291", normalizeLocalPairingBaseUrl("192.168.1.20:48291").toString())
@@ -71,6 +116,13 @@ class AndroidLocalPairingClientTest {
     }
 
     @Test
+    fun rejectedServerIdentityIsNotRetriedAsANetworkTimeout() {
+        val failure = SSLHandshakeException("TLS handshake rejected").apply { initCause(CertificateException("pin mismatch")) }
+        assertTrue(!failure.isTransientLocalPairingFailure())
+        assertTrue(!SSLPeerUnverifiedException("identity rejected").isTransientLocalPairingFailure())
+    }
+
+    @Test
     fun selectsReachableVerifiedEndpointAfterUnreachableTunnelAddress() =
         runTest {
             val fake =
@@ -94,6 +146,90 @@ class AndroidLocalPairingClientTest {
                 listOf("https://172.31.196.207:48291", "https://192.168.1.92:48291"),
                 fake.fetchAttempts,
             )
+        }
+
+    @Test
+    fun slowTunnelDoesNotBlockVerifiedLan() =
+        runTest {
+            val tunnel = "https://172.31.196.207:48291"
+            val lan = "https://192.168.1.92:48291"
+            val fake =
+                FakePairingClient(
+                    mapOf(tunnel to Result.failure(SocketTimeoutException()), lan to Result.success(pairingPayload())),
+                    delays = mapOf(tunnel to 8_000L, lan to 40L),
+                )
+            val endpoint = resolveVerifiedLocalPairingEndpoint(listOf(tunnel, lan), "SHA256:desktop", "123456", fake)
+
+            assertEquals(lan, endpoint.pairingUrl)
+            assertEquals(240L, testScheduler.currentTime)
+            assertEquals(listOf(tunnel, lan), fake.fetchAttempts)
+        }
+
+    @Test
+    fun fastLanDoesNotContactOtherAddresses() =
+        runTest {
+            val lan = "https://192.168.1.92:48291"
+            val fake = FakePairingClient(mapOf(lan to Result.success(pairingPayload())), delays = mapOf(lan to 40L))
+            val urls = listOf(lan, "$lan/", "https://100.80.20.10:48291")
+            val endpoint = resolveVerifiedLocalPairingEndpoint(urls, "SHA256:desktop", "123456", fake)
+
+            assertEquals(lan, endpoint.pairingUrl)
+            assertEquals(listOf(lan), fake.fetchAttempts)
+            assertEquals(40L, testScheduler.currentTime)
+        }
+
+    @Test
+    fun wrongCodeCannotWinAConcurrentProbe() =
+        runTest {
+            val lan = "https://192.168.1.92:48291"
+            val other = "https://100.80.20.10:48291"
+            val fake =
+                FakePairingClient(
+                    mapOf(lan to Result.success(pairingPayload()), other to Result.success(pairingPayload().copy(pairingCode = "000000"))),
+                    delays = mapOf(lan to 500L),
+                )
+            val endpoint = resolveVerifiedLocalPairingEndpoint(listOf(lan, other), "SHA256:desktop", "123456", fake)
+
+            assertEquals(lan, endpoint.pairingUrl)
+            assertEquals(listOf(lan, other), fake.fetchAttempts)
+            assertEquals(500L, testScheduler.currentTime)
+        }
+
+    @Test
+    fun cancellationStopsDiscoveryBeforeAnotherProbe() =
+        runTest {
+            val lan = "https://192.168.1.92:48291"
+            val fake = FakePairingClient(mapOf(lan to Result.failure(CancellationException("closed"))))
+            assertFailsWith<CancellationException> {
+                resolveVerifiedLocalPairingEndpoint(listOf(lan, "https://100.80.20.10:48291"), "SHA256:desktop", "123456", fake)
+            }
+            assertEquals(listOf(lan), fake.fetchAttempts)
+        }
+
+    @Test
+    fun checksEarlyApprovalWithoutSubmittingAgain() =
+        runTest {
+            val client = ScriptedStatusPairingClient(ArrayDeque(listOf(Result.success(status(LocalPairingRequestStatus.Approved, "Approved")))))
+            awaitLocalPairingDecision(client, "https://192.168.1.92:48291", "req", monotonicMillis = { testScheduler.currentTime })
+            assertEquals(350L, testScheduler.currentTime)
+            assertEquals(1_000L, LocalPairingPollingPolicy().intervalAt(5_000L))
+            assertEquals(0, client.requestAttempts)
+        }
+
+    @Test
+    fun doesNotPollAfterDeadline() =
+        runTest {
+            val client = ScriptedStatusPairingClient(ArrayDeque())
+            val outcome =
+                awaitLocalPairingDecision(
+                    client,
+                    "https://192.168.1.92:48291",
+                    "req",
+                    policy = LocalPairingPollingPolicy(deadlineMillis = 100L),
+                    monotonicMillis = { testScheduler.currentTime },
+                )
+            assertIs<LocalPairingPollingOutcome.DeadlineExceeded>(outcome)
+            assertEquals(0, client.statusAttempts)
         }
 
     @Test
@@ -240,11 +376,13 @@ class AndroidLocalPairingClientTest {
 
 private class FakePairingClient(
     private val payloads: Map<String, Result<LocalPairingPayload>>,
+    private val delays: Map<String, Long> = emptyMap(),
 ) : LocalPairingClient {
     val fetchAttempts = mutableListOf<String>()
 
     override suspend fun fetchPayload(pairingUrl: String): LocalPairingPayload {
         fetchAttempts += pairingUrl
+        delay(delays[pairingUrl] ?: 0L)
         return checkNotNull(payloads[pairingUrl]) { "Unexpected pairing endpoint $pairingUrl" }.getOrThrow()
     }
 

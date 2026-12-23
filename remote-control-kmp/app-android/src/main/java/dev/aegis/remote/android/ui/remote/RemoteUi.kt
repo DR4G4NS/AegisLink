@@ -3,17 +3,7 @@
 package dev.aegis.remote.android.ui.remote
 
 import android.app.Activity
-import android.app.Application
-import android.content.Context
 import android.content.pm.ActivityInfo
-import android.content.res.Configuration
-import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -24,97 +14,73 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.AssignmentTurnedIn
-import androidx.compose.material.icons.outlined.CloudDownload
-import androidx.compose.material.icons.outlined.CloudUpload
-import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DesktopWindows
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Fullscreen
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Keyboard
-import androidx.compose.material.icons.outlined.Lan
-import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mouse
-import androidx.compose.material.icons.outlined.PowerSettingsNew
-import androidx.compose.material.icons.outlined.QrCodeScanner
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.SettingsEthernet
-import androidx.compose.material.icons.outlined.Sort
-import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -123,82 +89,42 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import dev.aegis.remote.android.R
-import dev.aegis.remote.android.home.AddProfileDraft
-import dev.aegis.remote.android.home.AegisAndroidAppGraph
 import dev.aegis.remote.android.home.AndroidHomeAction
-import dev.aegis.remote.android.home.AndroidHomeScreenMode
-import dev.aegis.remote.android.home.AndroidHomeUiState
-import dev.aegis.remote.android.home.AndroidHomeViewModel
-import dev.aegis.remote.android.home.AndroidHomeViewModelFactory
 import dev.aegis.remote.android.home.ClipboardUiState
-import dev.aegis.remote.android.home.LocalPairingDraft
-import dev.aegis.remote.android.home.LocalPairingStage
-import dev.aegis.remote.android.home.RelayUiState
 import dev.aegis.remote.android.home.RemoteInputUiState
-import dev.aegis.remote.android.home.SftpUiState
-import dev.aegis.remote.android.home.SshHealthUiState
-import dev.aegis.remote.android.home.TerminalUiState
-import dev.aegis.remote.android.home.VisualPointerPosition
 import dev.aegis.remote.android.home.VisualUiState
-import dev.aegis.remote.android.home.WolUiState
-import dev.aegis.remote.android.ui.components.LabelValue
+import dev.aegis.remote.android.ui.components.UserFacingStatusKind
 import dev.aegis.remote.android.ui.components.labelRes
-import dev.aegis.remote.android.ui.components.localizedStatusMessage
 import dev.aegis.remote.android.ui.components.onyxSwitchColors
-import dev.aegis.remote.android.ui.pairing.LiveQrScanner
+import dev.aegis.remote.android.ui.components.userFacingStatusKind
 import dev.aegis.remote.android.ui.profiles.InfoBanner
-import dev.aegis.remote.android.ui.theme.AegisTheme
 import dev.aegis.remote.android.ui.theme.OnyxColors
 import dev.aegis.remote.core.input.KeyCode
 import dev.aegis.remote.core.input.MouseButtonType
-import dev.aegis.remote.core.model.AuthMethod
-import dev.aegis.remote.core.model.ConnectionRouteType
-import dev.aegis.remote.core.model.DeviceProfile
-import dev.aegis.remote.core.model.DeviceProfileId
-import dev.aegis.remote.core.model.FileEntry
-import dev.aegis.remote.core.model.FileEntryType
 import dev.aegis.remote.core.model.QualityMode
-import dev.aegis.remote.core.model.RouteDiagnostics
-import dev.aegis.remote.core.model.WakeOnLanCapability
-import dev.aegis.remote.core.sftp.SftpPath
-import dev.aegis.remote.core.terminal.TerminalKeyStroke
-import dev.aegis.remote.core.terminal.TerminalTextBuffer
-import dev.aegis.remote.core.terminal.TerminalViewportMetrics
-import dev.aegis.remote.core.terminal.TerminalViewportSizer
 import kotlinx.coroutines.delay
 import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
-import java.text.DateFormat
-import java.util.Date
-import java.util.Locale
-import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
 
 @Composable
 internal fun RemoteInputScreen(
@@ -229,7 +155,7 @@ internal fun RemoteInputScreen(
                     fontSize = 13.sp,
                 )
                 remoteInput.message?.let {
-                    Text(it.localizedStatusMessage(), color = OnyxColors.OnSurfaceVariant, fontSize = 13.sp)
+                    Text(actionFeedback(it, remoteInput.busy), color = OnyxColors.OnSurfaceVariant, fontSize = 13.sp)
                 }
             }
         }
@@ -436,7 +362,7 @@ internal fun ClipboardScreen(
             Text(stringResource(R.string.clipboard_last_sync, it.take(48)), color = OnyxColors.OnSurfaceVariant, fontSize = 12.sp)
         }
         clipboard.message?.let {
-            Text(it.localizedStatusMessage(), color = OnyxColors.OnSurfaceVariant, fontSize = 13.sp)
+            Text(actionFeedback(it, clipboard.busy), color = OnyxColors.OnSurfaceVariant, fontSize = 13.sp)
         }
         OutlinedTextField(
             value = clipboard.text,
@@ -494,46 +420,53 @@ internal fun VisualScreen(
     clipboard: ClipboardUiState,
     dispatch: (AndroidHomeAction) -> Unit,
 ) {
+    val precise = visual.precisePointer
+    val status = viewerStatus(visual)
+    val canControl = visual.streaming && visual.inputEnabled
     if (visual.fullscreen) {
-        ImmersiveVisualScreen(visual, remoteInput, dispatch)
+        ImmersiveVisualScreen(status, canControl, remoteInput, precise, dispatch)
         return
     }
     var panel by rememberSaveable { mutableStateOf(VisualPanel.Trackpad) }
-    Column(
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
-            VisualRenderer(inputEnabled = false, clipCorners = false, modifier = Modifier.fillMaxSize(), dispatch = dispatch)
-            IconButton(
-                onClick = { dispatch(AndroidHomeAction.SetVisualFullscreen(true)) },
-                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(OnyxColors.ContainerLow, RoundedCornerShape(12.dp)),
-            ) {
-                Icon(Icons.Outlined.Fullscreen, contentDescription = stringResource(R.string.visual_fullscreen), tint = OnyxColors.OnSurfaceStrong)
+    RemoteViewport(dispatch) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            ConnectionStrip(status, precise, panel == VisualPanel.Trackpad && canControl) {
+                dispatch(AndroidHomeAction.TogglePointerPrecision)
             }
-        }
-        ConnectionTelemetryStrip(visual)
-        RemoteControlTabs(selected = panel, onSelected = { panel = it })
-        Divider(color = OnyxColors.Hairline)
-        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-            when (panel) {
-                VisualPanel.Trackpad -> {
-                    if (visual.inputEnabled) {
-                        TrackpadCard(enabled = visual.streaming, modifier = Modifier.fillMaxSize(), dispatch = dispatch)
-                    } else {
-                        InfoBanner(stringResource(R.string.visual_input_disabled_title), stringResource(R.string.visual_input_disabled_body), Icons.Outlined.Lock)
+            RemoteControlTabs(selected = panel, onSelected = { panel = it })
+            Divider(color = OnyxColors.Hairline)
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                when {
+                    panel == VisualPanel.Status -> {
+                        VisualStatusPanel(visual, status, dispatch)
                     }
-                }
 
-                VisualPanel.Keyboard -> {
-                    VisualKeyboardPanel(visual, remoteInput, dispatch)
-                }
+                    panel == VisualPanel.Clipboard -> {
+                        VisualClipboardPanel(visual.streaming && visual.clipboardEnabled, clipboard, dispatch)
+                    }
 
-                VisualPanel.Clipboard -> {
-                    VisualClipboardPanel(visual, clipboard, dispatch)
-                }
+                    !visual.streaming -> {
+                        Column(Modifier.verticalScroll(rememberScrollState()).padding(top = 12.dp)) {
+                            ViewerSummary(status)
+                            if (!visual.busy && !status.pending) ReconnectButton(false, dispatch)
+                        }
+                    }
 
-                VisualPanel.Status -> {
-                    VisualStatusPanel(visual, dispatch)
+                    !visual.inputEnabled -> {
+                        InfoBanner(
+                            stringResource(R.string.visual_input_disabled_title),
+                            stringResource(R.string.visual_input_disabled_body),
+                            Icons.Outlined.Lock,
+                        )
+                    }
+
+                    panel == VisualPanel.Trackpad -> {
+                        TrackpadCard(canControl, Modifier.fillMaxSize(), precise, dispatch)
+                    }
+
+                    else -> {
+                        VisualKeyboardPanel(canControl, remoteInput, dispatch)
+                    }
                 }
             }
         }
@@ -541,41 +474,68 @@ internal fun VisualScreen(
 }
 
 @Composable
+private fun RemoteViewport(
+    dispatch: (AndroidHomeAction) -> Unit,
+    controls: @Composable () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 580.dp && maxWidth > maxHeight
+        val width = if (wide) maxWidth * 0.48f else maxWidth
+        val height = if (wide) maxHeight else minOf(maxWidth * 9f / 16f, maxHeight * 0.4f)
+        Box(Modifier.width(width).height(height)) {
+            VisualRenderer(dispatch)
+            IconButton(
+                onClick = { dispatch(AndroidHomeAction.SetVisualFullscreen(true)) },
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(OnyxColors.ContainerLow, RoundedCornerShape(12.dp)),
+            ) {
+                Icon(Icons.Outlined.Fullscreen, contentDescription = stringResource(R.string.visual_fullscreen), tint = OnyxColors.OnSurfaceStrong)
+            }
+        }
+        val inset = if (wide) Modifier.padding(start = width + 12.dp) else Modifier.padding(top = height)
+        Box(Modifier.fillMaxSize().then(inset)) { controls() }
+    }
+}
+
+@Composable
 @Suppress("LongMethod") // Fullscreen chrome, lifecycle, keyboard, and input share one immersive state owner.
 private fun ImmersiveVisualScreen(
-    visual: VisualUiState,
+    status: ViewerStatus,
+    enabled: Boolean,
     remoteInput: RemoteInputUiState,
+    precise: Boolean,
     dispatch: (AndroidHomeAction) -> Unit,
 ) {
     val activity = LocalContext.current as? Activity
     val view = LocalView.current
-    var keyboardVisible by rememberSaveable { mutableStateOf(false) }
-    var dragLocked by rememberSaveable { mutableStateOf(false) }
+    var keyboardVisible by rememberSaveable(enabled) { mutableStateOf(false) }
+    var dragLocked by rememberDragLock(enabled, dispatch)
     var chromeVisible by rememberSaveable { mutableStateOf(true) }
-    val latestDragLocked by rememberUpdatedState(dragLocked)
     LaunchedEffect(Unit) {
         delay(FULLSCREEN_CHROME_TIMEOUT_MILLIS)
         chromeVisible = false
     }
     DisposableEffect(activity, view) {
-        val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         val controller = activity?.let { WindowCompat.getInsetsController(it.window, view) }
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         onDispose {
-            if (latestDragLocked) dispatch(AndroidHomeAction.TrackpadSetButton(MouseButtonType.Left, false))
-            activity?.requestedOrientation = previousOrientation
+            // A recreated Activity can already report the forced landscape orientation.
+            // Return to the manifest default so the user's rotation preference applies.
+            if (activity?.isChangingConfigurations == false) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
             controller?.show(WindowInsetsCompat.Type.systemBars())
         }
     }
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().imePadding()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                VisualRenderer(inputEnabled = false, clipCorners = false, modifier = Modifier.fillMaxSize(), dispatch = dispatch)
+                VisualRenderer(dispatch)
                 TrackpadSurface(
-                    enabled = visual.streaming && visual.inputEnabled,
+                    enabled = enabled,
                     dragLocked = dragLocked,
+                    precise = precise,
                     modifier = Modifier.fillMaxSize(),
                     transparent = true,
                     dispatch = dispatch,
@@ -607,17 +567,15 @@ private fun ImmersiveVisualScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    visual.route?.localizedStatusMessage()
-                                        ?: stringResource(if (visual.streaming) R.string.visual_streaming else R.string.visual_waiting),
+                                    stringResource(status.title),
                                     color = OnyxColors.Primary,
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                visual.stats?.let {
-                                    Text("|", color = OnyxColors.OutlineVariant)
+                                if (status.live) {
                                     Text(
-                                        it.localizedStatusMessage(),
+                                        stringResource(status.quality),
                                         color = OnyxColors.OnSurfaceVariant,
                                         fontSize = 11.sp,
                                         maxLines = 1,
@@ -638,43 +596,23 @@ private fun ImmersiveVisualScreen(
                             .padding(12.dp)
                             .background(OnyxColors.Background.copy(alpha = 0.76f), RoundedCornerShape(14.dp)),
                 ) {
-                    Icon(Icons.Outlined.ArrowBack, contentDescription = stringResource(R.string.back), tint = OnyxColors.OnSurfaceStrong)
+                    Icon(Icons.Outlined.ArrowBack, contentDescription = stringResource(R.string.visual_exit_fullscreen), tint = OnyxColors.OnSurfaceStrong)
                 }
             }
+            if (!enabled) return@Column
             Column(
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            ) dock@{
                 AnimatedVisibility(
                     visible = keyboardVisible,
                     enter = fadeIn(tween(160)) + expandVertically(tween(200)),
                     exit = fadeOut(tween(120)) + shrinkVertically(tween(180)),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().background(OnyxColors.ContainerLow.copy(alpha = 0.96f), RoundedCornerShape(18.dp)).padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = remoteInput.text,
-                            onValueChange = { dispatch(AndroidHomeAction.UpdateRemoteInputText(it)) },
-                            placeholder = { Text(stringResource(R.string.type_on_pc)) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions =
-                                KeyboardActions(
-                                    onSend = { dispatch(AndroidHomeAction.SendVisualText) },
-                                ),
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(
-                            onClick = { dispatch(AndroidHomeAction.SendVisualText) },
-                            enabled = visual.streaming && remoteInput.text.isNotBlank(),
-                        ) {
-                            Icon(Icons.Outlined.AssignmentTurnedIn, contentDescription = stringResource(R.string.send_text), tint = OnyxColors.Primary)
-                        }
-                    }
+                    RemoteTextField(remoteInput, enabled, dispatch, singleLine = true)
                 }
+                // Keep the video visible while the landscape keyboard takes up most of the screen.
+                if (keyboardVisible && WindowInsets.ime.getBottom(LocalDensity.current) > 0) return@dock
                 Row(
                     modifier =
                         Modifier
@@ -685,18 +623,43 @@ private fun ImmersiveVisualScreen(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FullscreenDockButton(stringResource(R.string.visual_tab_trackpad), Icons.Outlined.TouchApp, active = !keyboardVisible, modifier = Modifier.weight(1f)) { keyboardVisible = false }
+                    FullscreenDockButton(
+                        stringResource(R.string.visual_tab_trackpad),
+                        Icons.Outlined.TouchApp,
+                        active = !keyboardVisible,
+                        modifier = Modifier.weight(1f),
+                    ) { keyboardVisible = false }
                     FullscreenDockDivider()
-                    FullscreenDockButton(stringResource(R.string.visual_tab_keyboard), Icons.Outlined.Keyboard, active = keyboardVisible, modifier = Modifier.weight(1f)) { keyboardVisible = !keyboardVisible }
+                    FullscreenDockButton(
+                        stringResource(R.string.visual_tab_keyboard),
+                        Icons.Outlined.Keyboard,
+                        active = keyboardVisible,
+                        modifier = Modifier.weight(1f),
+                    ) { keyboardVisible = !keyboardVisible }
                     FullscreenDockDivider()
-                    FullscreenDockButton(stringResource(R.string.trackpad_left_click), Icons.Outlined.Mouse, modifier = Modifier.weight(1f)) { dispatch(AndroidHomeAction.TrackpadClick(MouseButtonType.Left)) }
+                    FullscreenDockButton(
+                        stringResource(R.string.trackpad_left_click),
+                        Icons.Outlined.Mouse,
+                        enabled = !dragLocked,
+                        modifier = Modifier.weight(1f),
+                    ) { dispatch(AndroidHomeAction.TrackpadClick(MouseButtonType.Left)) }
                     FullscreenDockDivider()
-                    FullscreenDockButton(if (dragLocked) stringResource(R.string.trackpad_release_drag) else stringResource(R.string.trackpad_drag), Icons.Outlined.TouchApp, active = dragLocked, modifier = Modifier.weight(1f)) {
+                    FullscreenDockButton(
+                        stringResource(if (dragLocked) R.string.trackpad_release_drag else R.string.trackpad_drag),
+                        Icons.Outlined.TouchApp,
+                        active = dragLocked,
+                        modifier = Modifier.weight(1f),
+                    ) {
                         dragLocked = !dragLocked
                         dispatch(AndroidHomeAction.TrackpadSetButton(MouseButtonType.Left, dragLocked))
                     }
                     FullscreenDockDivider()
-                    FullscreenDockButton(stringResource(R.string.trackpad_right_click), Icons.Outlined.Mouse, modifier = Modifier.weight(1f)) { dispatch(AndroidHomeAction.TrackpadClick(MouseButtonType.Right)) }
+                    FullscreenDockButton(
+                        stringResource(R.string.trackpad_right_click),
+                        Icons.Outlined.Mouse,
+                        enabled = !dragLocked,
+                        modifier = Modifier.weight(1f),
+                    ) { dispatch(AndroidHomeAction.TrackpadClick(MouseButtonType.Right)) }
                 }
             }
         }
@@ -709,23 +672,28 @@ private const val FULLSCREEN_CHROME_TIMEOUT_MILLIS = 3_000L
 private fun FullscreenDockButton(
     label: String,
     icon: ImageVector,
-    active: Boolean = false,
     modifier: Modifier = Modifier,
+    active: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.height(50.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = if (active) OnyxColors.PrimaryContainer else Color.Transparent),
+        modifier = modifier.height(48.dp),
+        enabled = enabled,
+        colors =
+            ButtonDefaults.buttonColors(
+                containerColor = if (active) OnyxColors.PrimaryContainer else Color.Transparent,
+                contentColor = if (active) OnyxColors.OnPrimaryContainer else OnyxColors.OnSurface,
+            ),
         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
         shape = RoundedCornerShape(16.dp),
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = if (active) OnyxColors.Primary else OnyxColors.OnSurface)
+        Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(5.dp))
         Text(
             label,
-            color = if (active) OnyxColors.Primary else OnyxColors.OnSurface,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -737,23 +705,41 @@ private fun FullscreenDockDivider() {
     Divider(color = OnyxColors.OutlineVariant, modifier = Modifier.height(30.dp).width(1.dp))
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConnectionTelemetryStrip(visual: VisualUiState) {
-    val values =
-        listOfNotNull(
-            "${stringResource(R.string.visual_connection)} · ${stringResource(if (visual.streaming) R.string.visual_streaming else R.string.visual_waiting)}",
-            visual.route?.localizedStatusMessage(),
-            visual.video?.localizedStatusMessage(),
-            visual.stats?.localizedStatusMessage(),
-        )
+private fun ConnectionStrip(
+    status: ViewerStatus,
+    precise: Boolean,
+    showPrecision: Boolean,
+    togglePrecision: () -> Unit,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        values.forEachIndexed { index, value ->
-            if (index > 0) Text("|", color = OnyxColors.OutlineVariant)
-            Text(value, color = if (index == 0 && visual.streaming) OnyxColors.Primary else OnyxColors.OnSurfaceVariant, fontSize = 12.sp)
+        val color = if (status.live) OnyxColors.Primary else OnyxColors.OnSurfaceVariant
+        Box(Modifier.size(7.dp).background(color, RoundedCornerShape(50)))
+        Text(
+            stringResource(status.title),
+            color = color,
+            style = MaterialTheme.typography.labelMedium,
+        )
+        Text(
+            if (status.live) stringResource(status.quality) else "",
+            modifier = Modifier.weight(1f),
+            color = OnyxColors.OnSurfaceVariant,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (showPrecision) {
+            FilterChip(
+                selected = precise,
+                onClick = togglePrecision,
+                label = { Text(stringResource(R.string.trackpad_precision), fontSize = 12.sp) },
+                leadingIcon = { Icon(Icons.Outlined.Mouse, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            )
         }
     }
 }
@@ -763,7 +749,7 @@ private fun RemoteControlTabs(
     selected: VisualPanel,
     onSelected: (VisualPanel) -> Unit,
 ) {
-    Row(modifier = Modifier.fillMaxWidth()) {
+    Row(modifier = Modifier.fillMaxWidth().selectableGroup()) {
         VisualPanel.entries.forEach { item ->
             val label =
                 when (item) {
@@ -781,15 +767,19 @@ private fun RemoteControlTabs(
                 }
             val active = item == selected
             Column(
-                modifier = Modifier.weight(1f).clickable { onSelected(item) }.padding(top = 12.dp),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .selectable(selected = active, role = Role.Tab, onClick = { onSelected(item) })
+                        .padding(top = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(icon, contentDescription = label, modifier = Modifier.size(18.dp), tint = if (active) OnyxColors.Primary else OnyxColors.OnSurfaceVariant)
+                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = if (active) OnyxColors.Primary else OnyxColors.OnSurfaceVariant)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     label,
                     color = if (active) OnyxColors.Primary else OnyxColors.OnSurfaceVariant,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -802,179 +792,363 @@ private fun RemoteControlTabs(
 
 @Composable
 private fun VisualKeyboardPanel(
-    visual: VisualUiState,
+    enabled: Boolean,
     remoteInput: RemoteInputUiState,
     dispatch: (AndroidHomeAction) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedTextField(
-            value = remoteInput.text,
-            onValueChange = { dispatch(AndroidHomeAction.UpdateRemoteInputText(it)) },
-            label = { Text(stringResource(R.string.type_on_pc)) },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions =
-                KeyboardActions(
-                    onSend = { dispatch(AndroidHomeAction.SendVisualText) },
-                ),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Button(
-            onClick = { dispatch(AndroidHomeAction.SendVisualText) },
-            enabled = visual.streaming && !remoteInput.busy && remoteInput.text.isNotEmpty(),
-            colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.PrimaryContainer),
-            shape = RoundedCornerShape(999.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.send_text))
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        RemoteTextField(remoteInput, enabled, dispatch)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            VisualKeyTapButton(stringResource(R.string.escape_key), KeyCode.Escape, enabled, dispatch)
+            VisualKeyTapButton(stringResource(R.string.tab_key), KeyCode.Tab, enabled, dispatch)
+            VisualKeyTapButton(stringResource(R.string.backspace_key), KeyCode.Backspace, enabled, dispatch)
+            VisualKeyTapButton(stringResource(R.string.enter_key), KeyCode.Enter, enabled, dispatch)
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            VisualKeyTapButton(stringResource(R.string.enter_key), KeyCode.Enter, visual.streaming, dispatch, Modifier.weight(1f))
-            VisualKeyTapButton(stringResource(R.string.backspace_key), KeyCode.Backspace, visual.streaming, dispatch, Modifier.weight(1f))
-            VisualKeyTapButton(stringResource(R.string.escape_key), KeyCode.Escape, visual.streaming, dispatch, Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            VisualKeyTapButton(stringResource(R.string.arrow_left), KeyCode.ArrowLeft, enabled, dispatch, Icons.Outlined.ArrowBack)
+            VisualKeyTapButton(stringResource(R.string.arrow_up), KeyCode.ArrowUp, enabled, dispatch, Icons.Outlined.ArrowUpward)
+            VisualKeyTapButton(stringResource(R.string.arrow_down), KeyCode.ArrowDown, enabled, dispatch, Icons.Outlined.ArrowDownward)
+            VisualKeyTapButton(stringResource(R.string.arrow_right), KeyCode.ArrowRight, enabled, dispatch, Icons.Outlined.ArrowForward)
         }
-        remoteInput.message?.let { Text(it.localizedStatusMessage(), color = OnyxColors.OnSurfaceVariant, fontSize = 12.sp) }
+        remoteInput.message?.let { Text(actionFeedback(it, remoteInput.busy), color = OnyxColors.OnSurfaceVariant, fontSize = 12.sp) }
     }
+}
+
+@Composable
+private fun RemoteTextField(
+    remoteInput: RemoteInputUiState,
+    enabled: Boolean,
+    dispatch: (AndroidHomeAction) -> Unit,
+    singleLine: Boolean = false,
+) {
+    val canSend = enabled && !remoteInput.busy && remoteInput.text.isNotEmpty()
+    OutlinedTextField(
+        value = remoteInput.text,
+        onValueChange = { dispatch(AndroidHomeAction.UpdateRemoteInputText(it)) },
+        placeholder = { Text(stringResource(R.string.type_on_pc)) },
+        singleLine = singleLine,
+        maxLines = if (singleLine) 1 else 3,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+        keyboardActions = KeyboardActions(onSend = { if (canSend) dispatch(AndroidHomeAction.SendVisualText) }),
+        trailingIcon = {
+            IconButton(onClick = { dispatch(AndroidHomeAction.SendVisualText) }, enabled = canSend) {
+                Icon(Icons.Outlined.Send, contentDescription = stringResource(R.string.send_text))
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable
 private fun VisualClipboardPanel(
-    visual: VisualUiState,
+    enabled: Boolean,
     clipboard: ClipboardUiState,
     dispatch: (AndroidHomeAction) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedTextField(value = clipboard.text, onValueChange = { dispatch(AndroidHomeAction.UpdateClipboardText(it)) }, label = { Text(stringResource(R.string.clipboard_text)) }, minLines = 3, modifier = Modifier.fillMaxWidth().weight(1f))
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedTextField(
+            value = clipboard.text,
+            onValueChange = { dispatch(AndroidHomeAction.UpdateClipboardText(it)) },
+            label = { Text(stringResource(R.string.clipboard_text)) },
+            minLines = 3,
+            maxLines = 6,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { dispatch(AndroidHomeAction.ReadLocalClipboard) }, enabled = !clipboard.busy, colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.Container), shape = RoundedCornerShape(999.dp), modifier = Modifier.weight(1f)) { Text(stringResource(R.string.clipboard_read_phone)) }
-            Button(onClick = { dispatch(AndroidHomeAction.PrepareClipboardDataChannelPayload) }, enabled = visual.streaming && !clipboard.busy, colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.PrimaryContainer), shape = RoundedCornerShape(999.dp), modifier = Modifier.weight(1f)) { Text(stringResource(R.string.clipboard_send_pc)) }
+            Button(
+                onClick = { dispatch(AndroidHomeAction.ReadLocalClipboard) },
+                enabled = !clipboard.busy,
+                colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.Container, contentColor = OnyxColors.OnSurface),
+                modifier = Modifier.weight(1f),
+            ) { Text(stringResource(R.string.clipboard_read_phone)) }
+            Button(
+                onClick = { dispatch(AndroidHomeAction.PrepareClipboardDataChannelPayload) },
+                enabled = enabled && !clipboard.busy && clipboard.text.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.PrimaryContainer, contentColor = OnyxColors.OnPrimaryContainer),
+                modifier = Modifier.weight(1f),
+            ) { Text(stringResource(R.string.clipboard_send_pc)) }
         }
-        clipboard.message?.let { Text(it.localizedStatusMessage(), color = OnyxColors.OnSurfaceVariant, fontSize = 12.sp) }
+        clipboard.message?.let { Text(actionFeedback(it, clipboard.busy), color = OnyxColors.OnSurfaceVariant, fontSize = 12.sp) }
     }
 }
 
 @Composable
-private fun VisualStatusPanel(
-    visual: VisualUiState,
-    dispatch: (AndroidHomeAction) -> Unit,
-) {
-    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(stringResource(R.string.visual_quality_section), color = OnyxColors.OnSurface, fontWeight = FontWeight.SemiBold)
-        Text(
-            stringResource(R.string.visual_quality_hint),
-            color = OnyxColors.OnSurfaceVariant,
-            fontSize = 12.sp,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            QualityMode.entries.forEach { mode ->
-                StreamingQualityOption(stringResource(mode.labelRes()), mode, visual, dispatch)
+private fun actionFeedback(
+    message: String,
+    busy: Boolean,
+): String {
+    if (busy) return stringResource(R.string.status_loading)
+    val incoming =
+        when (message) {
+            stringResource(R.string.clipboard_received) -> R.string.clipboard_received
+            stringResource(R.string.clipboard_blocked) -> R.string.clipboard_blocked
+            stringResource(R.string.clipboard_confirm) -> R.string.clipboard_confirm
+            else -> null
+        }
+    if (incoming != null) return stringResource(incoming)
+    return stringResource(remember(message) { remoteActionNotice(message) }.resource())
+}
+
+private fun RemoteActionNotice.resource(): Int =
+    when (this) {
+        RemoteActionNotice.Sent -> R.string.viewer_sent
+        RemoteActionNotice.StartSession -> R.string.viewer_need_session
+        RemoteActionNotice.Permission -> R.string.status_permission_denied
+        RemoteActionNotice.Blocked -> R.string.clipboard_blocked
+        RemoteActionNotice.Confirmation -> R.string.status_confirmation_required
+        RemoteActionNotice.Empty -> R.string.viewer_empty
+        RemoteActionNotice.Completed -> R.string.status_completed
+        RemoteActionNotice.Unavailable -> R.string.viewer_action_failed
+    }
+
+private data class ViewerStatus(
+    val title: Int,
+    val detail: Int,
+    val quality: Int,
+    val live: Boolean,
+    val pending: Boolean = false,
+    val connection: Int = R.string.visual_connection,
+)
+
+@Composable
+private fun viewerRestriction(
+    kind: UserFacingStatusKind?,
+    message: String?,
+): Int? =
+    when {
+        kind == UserFacingStatusKind.ProtocolMismatch || message == stringResource(R.string.status_protocol_mismatch) -> R.string.status_protocol_mismatch
+        kind == UserFacingStatusKind.PermissionDenied || message == stringResource(R.string.status_permission_denied) -> R.string.status_permission_denied
+        kind == UserFacingStatusKind.Blocked -> R.string.status_blocked
+        else -> null
+    }
+
+@Composable
+private fun connectionLabel(route: String?): Int =
+    when (route) {
+        stringResource(R.string.route_lan) -> R.string.route_lan
+        stringResource(R.string.route_vpn) -> R.string.viewer_remote
+        stringResource(R.string.route_stun_direct) -> R.string.route_stun_direct
+        stringResource(R.string.route_turn_relay), stringResource(R.string.route_reverse_relay) -> R.string.route_turn_relay
+        else -> R.string.visual_connection
+    }
+
+@Composable
+private fun viewerStatus(visual: VisualUiState): ViewerStatus {
+    val quality = visual.qualityMode.labelRes()
+    val state = visual.videoState
+    val message = visual.message
+    val kind = remember(message) { message?.let(::userFacingStatusKind) }
+    val reason = viewerRestriction(kind, message)
+    return when {
+        visual.streaming -> {
+            ViewerStatus(R.string.visual_streaming, reason ?: activeDetail(visual), quality, true, connection = connectionLabel(visual.route))
+        }
+
+        reason != null -> {
+            ViewerStatus(R.string.viewer_paused, reason, quality, false)
+        }
+
+        kind == UserFacingStatusKind.WaitingApproval || message == stringResource(R.string.status_waiting_approval) -> {
+            ViewerStatus(R.string.visual_waiting, R.string.status_waiting_approval, quality, false, pending = true)
+        }
+
+        state == "Reconnecting" || state == stringResource(R.string.status_reconnecting) -> {
+            ViewerStatus(R.string.status_reconnecting, R.string.visual_ice_recovering, quality, false, pending = true)
+        }
+
+        visual.busy || state == stringResource(R.string.status_preparing) || message == stringResource(R.string.visual_preparing) -> {
+            ViewerStatus(R.string.viewer_connecting, R.string.visual_preparing, quality, false, pending = true)
+        }
+
+        else -> {
+            ViewerStatus(R.string.viewer_paused, R.string.viewer_offline_help, quality, false)
+        }
+    }
+}
+
+@Composable
+private fun activeDetail(visual: VisualUiState): Int =
+    when (visual.message) {
+        stringResource(R.string.visual_quality_failed) -> {
+            R.string.visual_quality_failed
+        }
+
+        stringResource(R.string.visual_turn_refresh_failed) -> {
+            R.string.visual_turn_refresh_failed
+        }
+
+        stringResource(R.string.visual_ice_recovering) -> {
+            R.string.visual_ice_recovering
+        }
+
+        stringResource(R.string.visual_adaptive_applied) -> {
+            R.string.visual_adaptive_applied
+        }
+
+        else -> {
+            when {
+                visual.videoState == "Control error" -> R.string.viewer_action_failed
+                visual.inputEnabled && visual.clipboardEnabled -> R.string.viewer_access_full
+                visual.inputEnabled -> R.string.viewer_access_control
+                visual.clipboardEnabled -> R.string.viewer_access_clipboard
+                else -> R.string.viewer_access_view
             }
         }
-        Divider(color = OnyxColors.Hairline)
-        visual.videoState?.let { LabelValue(stringResource(R.string.visual_connection), it.localizedStatusMessage()) }
-        visual.route?.let { LabelValue(stringResource(R.string.visual_route), it.localizedStatusMessage()) }
-        visual.video?.let { LabelValue(stringResource(R.string.visual_quality), it.localizedStatusMessage()) }
-        visual.stats?.let { LabelValue(stringResource(R.string.visual_live_status), it.localizedStatusMessage()) }
-        visual.monitors?.let { LabelValue(stringResource(R.string.visual_monitors), it.localizedStatusMessage()) }
-        visual.message?.let { Text(it.localizedStatusMessage(), color = OnyxColors.OnSurfaceVariant, fontSize = 12.sp) }
-        Button(onClick = { dispatch(AndroidHomeAction.PrepareVisualSession) }, enabled = !visual.busy, colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.PrimaryContainer), shape = RoundedCornerShape(999.dp), modifier = Modifier.fillMaxWidth()) { Text(stringResource(if (visual.busy) R.string.relay_connecting else R.string.visual_reconnect)) }
-        Button(onClick = { dispatch(AndroidHomeAction.CloseVisual) }, colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = OnyxColors.Error), shape = RoundedCornerShape(999.dp), modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.visual_close)) }
     }
-}
 
 @Composable
-private fun StreamingQualityOption(
-    label: String,
-    mode: QualityMode,
-    visual: VisualUiState,
-    dispatch: (AndroidHomeAction) -> Unit,
-) {
-    val selected = visual.qualityMode == mode
-    Button(
-        onClick = { dispatch(AndroidHomeAction.SetStreamingQuality(mode)) },
-        enabled = visual.streaming && !visual.qualityChanging,
-        colors =
-            ButtonDefaults.buttonColors(
-                containerColor = if (selected) OnyxColors.PrimaryContainer else OnyxColors.ContainerHigh,
-                contentColor = if (selected) OnyxColors.Primary else OnyxColors.OnSurface,
-            ),
-        shape = RoundedCornerShape(14.dp),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+private fun ViewerSummary(status: ViewerStatus) {
+    Row(
+        modifier = Modifier.fillMaxWidth().background(OnyxColors.ContainerLow, RoundedCornerShape(16.dp)).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(label, fontSize = 11.sp, maxLines = 1)
-    }
-}
-
-@Composable
-internal fun TrackpadCard(
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    dispatch: (AndroidHomeAction) -> Unit,
-) {
-    var dragLocked by remember { mutableStateOf(false) }
-    val latestDragLocked by rememberUpdatedState(dragLocked)
-    LaunchedEffect(enabled) {
-        if (!enabled && dragLocked) {
-            dispatch(AndroidHomeAction.TrackpadSetButton(MouseButtonType.Left, pressed = false))
-            dragLocked = false
+        Icon(
+            Icons.Outlined.DesktopWindows,
+            contentDescription = null,
+            tint = if (status.live) OnyxColors.Primary else OnyxColors.OnSurfaceVariant,
+            modifier = Modifier.size(24.dp),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(stringResource(status.connection), color = OnyxColors.OnSurfaceStrong, style = MaterialTheme.typography.titleSmall)
+            Text(stringResource(status.detail), color = OnyxColors.OnSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
     }
-    DisposableEffect(Unit) {
-        onDispose {
-            if (latestDragLocked) {
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+private fun VisualStatusPanel(
+    visual: VisualUiState,
+    status: ViewerStatus,
+    dispatch: (AndroidHomeAction) -> Unit,
+) {
+    val adjustable = visual.streaming && !visual.qualityChanging
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ViewerSummary(status)
+        if (visual.streaming) {
+            Text(stringResource(R.string.visual_quality_section), color = OnyxColors.OnSurface, fontWeight = FontWeight.SemiBold)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                QualityMode.entries.forEach { mode ->
+                    val selected = mode == visual.qualityMode
+                    FilterChip(
+                        selected = selected,
+                        onClick = { dispatch(AndroidHomeAction.SetStreamingQuality(mode)) },
+                        enabled = adjustable,
+                        label = { Text(stringResource(mode.labelRes())) },
+                        leadingIcon =
+                            if (selected) {
+                                { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else {
+                                null
+                            },
+                    )
+                }
+            }
+            Text(
+                stringResource(if (visual.qualityChanging) R.string.status_refreshing else visual.qualityMode.hintRes()),
+                color = OnyxColors.OnSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (visual.monitorOptions.size > 1) {
+                Text(stringResource(R.string.visual_monitors), color = OnyxColors.OnSurface, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    visual.monitorOptions.forEachIndexed { index, monitor ->
+                        val label = if (monitor.primary) R.string.viewer_main_screen else R.string.viewer_screen
+                        FilterChip(
+                            selected = visual.selectedMonitorId == monitor.id,
+                            onClick = { dispatch(AndroidHomeAction.SelectVisualMonitor(monitor.id)) },
+                            enabled = adjustable,
+                            label = { Text(stringResource(label, index + 1)) },
+                        )
+                    }
+                }
+            }
+        }
+        ReconnectButton(visual.busy, dispatch)
+        Button(
+            onClick = { dispatch(AndroidHomeAction.CloseVisual) },
+            colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = OnyxColors.Error),
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(stringResource(R.string.visual_close)) }
+    }
+}
+
+private fun QualityMode.hintRes(): Int =
+    when (this) {
+        QualityMode.LowLatency -> R.string.viewer_quality_motion
+        QualityMode.Balanced -> R.string.viewer_quality_balanced
+        QualityMode.QualityFirst -> R.string.viewer_quality_detail
+        QualityMode.BatterySaver -> R.string.viewer_quality_battery
+        QualityMode.RelaySaver -> R.string.viewer_quality_data
+    }
+
+@Composable
+private fun ReconnectButton(
+    busy: Boolean,
+    dispatch: (AndroidHomeAction) -> Unit,
+) {
+    Button(
+        onClick = { dispatch(AndroidHomeAction.PrepareVisualSession) },
+        enabled = !busy,
+        colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.PrimaryContainer, contentColor = OnyxColors.OnPrimaryContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text(stringResource(if (busy) R.string.viewer_connecting else R.string.visual_reconnect)) }
+}
+
+@Composable
+private fun rememberDragLock(
+    enabled: Boolean,
+    dispatch: (AndroidHomeAction) -> Unit,
+): MutableState<Boolean> {
+    val locked = remember(enabled) { mutableStateOf(false) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(locked, lifecycle) {
+        fun release() {
+            if (locked.value) {
+                locked.value = false
                 dispatch(AndroidHomeAction.TrackpadSetButton(MouseButtonType.Left, pressed = false))
             }
         }
+
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE) release()
+            }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            release()
+        }
     }
+    return locked
+}
+
+@Composable
+private fun TrackpadCard(
+    enabled: Boolean,
+    modifier: Modifier,
+    precise: Boolean,
+    dispatch: (AndroidHomeAction) -> Unit,
+) {
+    var dragLocked by rememberDragLock(enabled, dispatch)
     Column(
-        modifier = modifier.padding(top = 16.dp),
+        modifier = modifier.padding(top = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier =
-                    Modifier
-                        .size(36.dp)
-                        .background(OnyxColors.PrimaryContainer, RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Outlined.Mouse,
-                    contentDescription = null,
-                    tint = OnyxColors.OnPrimaryContainer,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    stringResource(R.string.trackpad_title),
-                    color = OnyxColors.OnSurface,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    stringResource(R.string.trackpad_subtitle),
-                    color = OnyxColors.OnSurfaceVariant,
-                    fontSize = 12.sp,
-                )
-            }
-            Box(
-                Modifier
-                    .size(8.dp)
-                    .background(
-                        if (enabled) OnyxColors.Primary else OnyxColors.Outline,
-                        RoundedCornerShape(999.dp),
-                    ),
-            )
-        }
         TrackpadSurface(
             enabled = enabled,
             dragLocked = dragLocked,
+            precise = precise,
             modifier = Modifier.fillMaxWidth().weight(1f),
             dispatch = dispatch,
         )
@@ -1004,7 +1178,7 @@ internal fun TrackpadCard(
             }
             TrackpadButton(
                 label = stringResource(R.string.trackpad_right_click),
-                enabled = enabled,
+                enabled = enabled && !dragLocked,
                 active = false,
                 modifier = Modifier.weight(1f),
             ) {
@@ -1015,15 +1189,15 @@ internal fun TrackpadCard(
 }
 
 @Composable
-@Suppress("CyclomaticComplexMethod") // Ordered one/two-finger gesture state machine plus transparent presentation.
-internal fun TrackpadSurface(
+private fun TrackpadSurface(
     enabled: Boolean,
     dragLocked: Boolean,
+    precise: Boolean,
     modifier: Modifier = Modifier,
     transparent: Boolean = false,
     dispatch: (AndroidHomeAction) -> Unit,
 ) {
-    Box(
+    BoxWithConstraints(
         modifier =
             modifier
                 .then(
@@ -1039,80 +1213,24 @@ internal fun TrackpadSurface(
                                 RoundedCornerShape(14.dp),
                             )
                     },
-                ).pointerInput(enabled) {
+                ).pointerInput(enabled, dragLocked, precise) {
                     if (!enabled) return@pointerInput
                     awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        val gesture = TrackpadGesture(down.position, viewConfiguration.touchSlop, precise)
                         dispatch(AndroidHomeAction.ResetTrackpadGesture)
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        var lastX = down.position.x
-                        var lastY = down.position.y
-                        val startX = down.position.x
-                        val startY = down.position.y
-                        var previousCentroidX = lastX
-                        var previousCentroidY = lastY
-                        var twoFingerStartX = lastX
-                        var twoFingerStartY = lastY
-                        var moved = false
-                        var usedTwoFingers = false
-                        val touchSlopSquared = viewConfiguration.touchSlop * viewConfiguration.touchSlop
-
                         while (true) {
-                            val event = awaitPointerEvent()
-                            val pressed = event.changes.filter { it.pressed }
-                            when {
-                                pressed.size >= 2 -> {
-                                    val centroidX = pressed.map { it.position.x }.average().toFloat()
-                                    val centroidY = pressed.map { it.position.y }.average().toFloat()
-                                    if (!usedTwoFingers) {
-                                        usedTwoFingers = true
-                                        twoFingerStartX = centroidX
-                                        twoFingerStartY = centroidY
-                                        previousCentroidX = centroidX
-                                        previousCentroidY = centroidY
-                                    } else {
-                                        val deltaX = centroidX - previousCentroidX
-                                        val deltaY = centroidY - previousCentroidY
-                                        val totalX = centroidX - twoFingerStartX
-                                        val totalY = centroidY - twoFingerStartY
-                                        if (!moved && totalX * totalX + totalY * totalY > touchSlopSquared) {
-                                            moved = true
-                                        }
-                                        if (moved && (deltaX != 0f || deltaY != 0f)) {
-                                            dispatch(AndroidHomeAction.TrackpadScroll(deltaX, deltaY))
-                                        }
-                                        previousCentroidX = centroidX
-                                        previousCentroidY = centroidY
-                                    }
-                                    event.changes.forEach { it.consume() }
-                                }
-
-                                pressed.size == 1 && !usedTwoFingers -> {
-                                    val change = pressed.first()
-                                    val deltaX = change.position.x - lastX
-                                    val deltaY = change.position.y - lastY
-                                    val totalX = change.position.x - startX
-                                    val totalY = change.position.y - startY
-                                    if (!moved && totalX * totalX + totalY * totalY > touchSlopSquared) {
-                                        moved = true
-                                    }
-                                    if (moved && (deltaX != 0f || deltaY != 0f)) {
-                                        dispatch(AndroidHomeAction.TrackpadMove(deltaX, deltaY))
-                                        change.consume()
-                                    }
-                                    lastX = change.position.x
-                                    lastY = change.position.y
-                                }
-                            }
-
-                            if (event.changes.none { it.pressed }) {
-                                if (!moved && (usedTwoFingers || !dragLocked)) {
-                                    dispatch(
-                                        AndroidHomeAction.TrackpadClick(
-                                            if (usedTwoFingers) MouseButtonType.Right else MouseButtonType.Left,
-                                        ),
-                                    )
-                                }
-                                dispatch(AndroidHomeAction.ResetTrackpadGesture)
+                            val changes = awaitPointerEvent().changes
+                            if (changes.size !in 1..2 || changes.any { it.isConsumed }) return@awaitEachGesture
+                            val first = changes.first()
+                            val elapsed = first.uptimeMillis - down.uptimeMillis
+                            gesture.move(first.position, changes.getOrNull(1)?.position, elapsed)?.let(dispatch)
+                            changes.forEach { it.consume() }
+                            // Stop at the first lift. awaitEachGesture waits for the remaining finger.
+                            if (changes.any { !it.pressed }) {
+                                val longPress = elapsed >= viewConfiguration.longPressTimeoutMillis
+                                gesture.tap(dragLocked, longPress)?.let(dispatch)
                                 break
                             }
                         }
@@ -1120,7 +1238,7 @@ internal fun TrackpadSurface(
                 },
         contentAlignment = Alignment.Center,
     ) {
-        if (!transparent) {
+        if (!transparent && maxHeight >= 116.dp) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
                     Icons.Outlined.Mouse,
@@ -1130,7 +1248,7 @@ internal fun TrackpadSurface(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    stringResource(R.string.trackpad_hint),
+                    stringResource(trackpadHint(dragLocked, precise)),
                     color = OnyxColors.OnSurfaceVariant,
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center,
@@ -1141,8 +1259,18 @@ internal fun TrackpadSurface(
     }
 }
 
+private fun trackpadHint(
+    dragLocked: Boolean,
+    precise: Boolean,
+): Int =
+    when {
+        dragLocked -> R.string.trackpad_drag_hint
+        precise -> R.string.trackpad_precision_hint
+        else -> R.string.trackpad_hint
+    }
+
 @Composable
-internal fun TrackpadButton(
+private fun TrackpadButton(
     label: String,
     enabled: Boolean,
     active: Boolean,
@@ -1159,46 +1287,45 @@ internal fun TrackpadButton(
             ),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
         shape = RoundedCornerShape(10.dp),
-        modifier = modifier,
+        modifier = modifier.heightIn(min = 48.dp),
     ) {
-        Text(label, fontSize = 11.sp, textAlign = TextAlign.Center)
+        Text(label, fontSize = 12.sp, textAlign = TextAlign.Center)
     }
 }
 
 @Composable
-internal fun VisualKeyTapButton(
+private fun RowScope.VisualKeyTapButton(
     label: String,
     key: KeyCode,
     enabled: Boolean,
     dispatch: (AndroidHomeAction) -> Unit,
-    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
 ) {
     Button(
         onClick = { dispatch(AndroidHomeAction.VisualKeyTap(key)) },
         enabled = enabled,
-        colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.ContainerHigh),
-        shape = RoundedCornerShape(999.dp),
-        modifier = modifier,
+        colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.ContainerHigh, contentColor = OnyxColors.OnSurface),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp),
+        modifier = Modifier.weight(if (key == KeyCode.Backspace) 1.45f else 1f).heightIn(min = 48.dp),
     ) {
-        Text(label, color = OnyxColors.OnSurface, fontSize = 11.sp)
+        if (icon != null) {
+            Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp))
+        } else {
+            Text(label, fontSize = 12.sp, textAlign = TextAlign.Center)
+        }
     }
 }
 
 @Composable
-@Suppress("CyclomaticComplexMethod", "FunctionNaming") // Gesture modes are one ordered pointer state machine.
-internal fun VisualRenderer(
-    inputEnabled: Boolean,
-    modifier: Modifier = Modifier,
-    clipCorners: Boolean = false,
-    dispatch: (AndroidHomeAction) -> Unit,
-) {
+private fun VisualRenderer(dispatch: (AndroidHomeAction) -> Unit) {
     val eglBase = remember { EglBase.create() }
     val rendererRef = remember { arrayOfNulls<SurfaceViewRenderer>(1) }
     // SurfaceViewRenderer only honors SCALE_ASPECT_FIT when it can self-measure.
     // Compose measures AndroidView with exact constraints, which makes the
     // renderer crop the video to fill the view instead. Track the incoming
     // frame aspect ratio and size the view to match it so the full remote
-    // screen stays visible (letterboxed) and tap coordinates map 1:1.
+    // screen stays visible (letterboxed).
     var frameAspect by remember { mutableStateOf(0f) }
     DisposableEffect(Unit) {
         onDispose {
@@ -1211,80 +1338,11 @@ internal fun VisualRenderer(
         }
     }
     Box(
-        modifier =
-            modifier
-                .then(if (clipCorners) Modifier.clip(RoundedCornerShape(12.dp)) else Modifier)
-                .background(Color.Black),
+        modifier = Modifier.fillMaxSize().background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            modifier =
-                Modifier
-                    .then(if (frameAspect > 0f) Modifier.aspectRatio(frameAspect) else Modifier.fillMaxSize())
-                    .pointerInput(inputEnabled) {
-                        if (!inputEnabled) return@pointerInput
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            var lastPosition = down.position
-                            var moved = false
-                            var multiTouch = false
-                            var previousCentroidY = down.position.y
-                            val touchSlopSquared = viewConfiguration.touchSlop * viewConfiguration.touchSlop
-
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val pressed = event.changes.filter { it.pressed }
-                                if (pressed.size >= 2) {
-                                    val centroidY = pressed.map { it.position.y }.average().toFloat()
-                                    if (!multiTouch) {
-                                        moved = false
-                                        multiTouch = true
-                                        previousCentroidY = centroidY
-                                    } else {
-                                        val deltaY = centroidY - previousCentroidY
-                                        if (kotlin.math.abs(deltaY) >= 8f) {
-                                            dispatch(AndroidHomeAction.VisualPointerScroll(if (deltaY < 0f) 1f else -1f))
-                                            previousCentroidY = centroidY
-                                        }
-                                    }
-                                    event.changes.forEach { it.consume() }
-                                } else if (!multiTouch && event.changes.isNotEmpty()) {
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.first()
-                                    val currentPosition = change.position
-                                    val deltaX = currentPosition.x - down.position.x
-                                    val deltaY = currentPosition.y - down.position.y
-                                    if (!moved && deltaX * deltaX + deltaY * deltaY > touchSlopSquared) {
-                                        moved = true
-                                    }
-                                    if (moved && change.pressed) {
-                                        val motionX = currentPosition.x - lastPosition.x
-                                        val motionY = currentPosition.y - lastPosition.y
-                                        if (motionX != 0f || motionY != 0f) {
-                                            dispatch(AndroidHomeAction.TrackpadMove(motionX, motionY))
-                                        }
-                                        change.consume()
-                                    }
-                                    lastPosition = currentPosition
-                                }
-
-                                if (event.changes.none { it.pressed }) {
-                                    if (!moved && !multiTouch) {
-                                        dispatch(
-                                            AndroidHomeAction.VisualPointerTap(
-                                                VisualPointerPosition(
-                                                    lastPosition.x,
-                                                    lastPosition.y,
-                                                    size.width.toFloat(),
-                                                    size.height.toFloat(),
-                                                ),
-                                            ),
-                                        )
-                                    }
-                                    break
-                                }
-                            }
-                        }
-                    },
+            modifier = if (frameAspect > 0f) Modifier.aspectRatio(frameAspect) else Modifier.fillMaxSize(),
         ) {
             AndroidView(
                 factory = { context ->

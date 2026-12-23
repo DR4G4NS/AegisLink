@@ -85,6 +85,9 @@ internal class NativeDesktopCaptureSession(
 ) : DesktopWebRtcCaptureSession,
     VideoTrackSink {
     private val frameEvents = MutableSharedFlow<DesktopVideoFrame>(extraBufferCapacity = 8)
+    private val timer = WindowsCaptureTimer()
+    private var configuredFps = initialConfig.maxFps
+    private var captureFps = 0
     private var track: VideoTrack? = null
     private var closed = false
     override val frames: Flow<DesktopVideoFrame> = frameEvents.asSharedFlow()
@@ -100,10 +103,11 @@ internal class NativeDesktopCaptureSession(
         this.track?.removeSink(this)
         this.track = track
         track.addSink(this)
-        nativeSource.start()
+        startCapture()
     }
 
     override fun onVideoFrame(frame: VideoFrame) {
+        if (frameEvents.subscriptionCount.value == 0) return
         frameEvents.tryEmit(
             DesktopVideoFrame(
                 width = frame.buffer.width,
@@ -121,16 +125,40 @@ internal class NativeDesktopCaptureSession(
     override suspend fun reconfigure(config: CaptureConfig) {
         check(!closed) { "${AegisFailureCodes.CAPTURE_SESSION_CLOSED}: Capture session is closed" }
         applyConfig(config)
+        configuredFps = config.maxFps
+        if (track == null) return
+        // The native loop reads its period at start. RTP can throttle a fast
+        // source, but cannot speed up a source opened in a power-saving mode.
+        if (configuredFps > captureFps) {
+            nativeSource.stop()
+            startCapture()
+        } else {
+            timer.update(configuredFps)
+        }
+    }
+
+    private fun startCapture() {
+        timer.update(configuredFps)
+        try {
+            nativeSource.start()
+            captureFps = configuredFps
+        } finally {
+            if (captureFps != configuredFps) timer.close()
+        }
     }
 
     override suspend fun close() {
         if (closed) return
         closed = true
-        track?.removeSink(this)
-        track?.dispose()
-        track = null
-        nativeSource.stop()
-        nativeSource.dispose()
+        try {
+            track?.removeSink(this)
+            track?.dispose()
+            track = null
+            nativeSource.stop()
+            nativeSource.dispose()
+        } finally {
+            timer.close()
+        }
     }
 
     private fun applyConfig(config: CaptureConfig) {

@@ -1,12 +1,20 @@
 package dev.aegis.remote.desktop.agent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeNoException
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 
 class WindowsPreflightTest {
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
     @Test
     fun nonWindowsHostReportsUnsupportedOperatingSystem() {
         val report =
@@ -160,21 +168,54 @@ class WindowsPreflightTest {
     }
 
     @Test
-    fun locateWindowsOpenSshScriptDirectoryFindsPackagedScripts() {
+    fun explicitAndPackagedScriptsTakePriorityOverInstalledScripts() {
         val home = temporaryHome()
-        val scriptRoot = createOpenSshScriptTree(home.resolve("repo/packaging/windows/openssh"))
+        val explicit = createOpenSshScriptTree(home.resolve("override"))
+        val packaged = createOpenSshScriptTree(home.resolve("portable/provisioning/openssh"))
+        val repository = createOpenSshScriptTree(home.resolve("repo/packaging/windows/openssh"))
+        val roots = listOf(home.resolve("portable"), home.resolve("repo"))
 
-        val previousProperty = System.getProperty("aegis.openssh.scripts")
-        System.setProperty("aegis.openssh.scripts", scriptRoot.toString())
+        assertEquals(explicit, selectWindowsOpenSshScriptDirectory(listOf(explicit), roots) { error("Unexpected lookup") })
+        assertEquals(packaged, selectWindowsOpenSshScriptDirectory(emptyList(), roots) { error("Unexpected lookup") })
+        assertEquals(repository, selectWindowsOpenSshScriptDirectory(emptyList(), roots.drop(1)) { null })
+    }
+
+    @Test
+    fun portableZipCanUseACompleteSystemInstallation() {
+        val home = temporaryHome()
+        val programFiles = home.resolve("Program Files")
+        val install = programFiles.resolve("Aegis Remote Desktop")
+        val scripts = createOpenSshScriptTree(install.resolve("provisioning/openssh"))
+        val portable = listOf(home.resolve("portable"))
+
+        assertNull(selectWindowsOpenSshScriptDirectory(emptyList(), portable) { programFiles })
+        Files.createFile(install.resolve("Aegis Remote Desktop.exe"))
+        assertEquals(scripts.toRealPath(), selectWindowsOpenSshScriptDirectory(emptyList(), portable) { programFiles })
+        createOpenSshScriptTree(home.resolve("repo/packaging/windows/openssh"))
+        assertEquals(scripts.toRealPath(), selectWindowsOpenSshScriptDirectory(emptyList(), portable + listOf(home.resolve("repo"))) { programFiles })
+        assertNull(selectWindowsOpenSshScriptDirectory(emptyList(), portable) { null })
+        assertNull(selectWindowsOpenSshScriptDirectory(emptyList(), portable) { throw IOException("Unavailable") })
+        Files.delete(scripts.resolve(WINDOWS_OPENSSH_SCRIPT_NAMES.first()))
+        assertNull(selectWindowsOpenSshScriptDirectory(emptyList(), portable) { programFiles })
+    }
+
+    @Test
+    fun installedScriptCannotRedirectToAnotherDirectory() {
+        val home = temporaryHome()
+        val programFiles = home.resolve("Program Files")
+        val install = programFiles.resolve("Aegis Remote Desktop")
+        val scripts = createOpenSshScriptTree(install.resolve("provisioning/openssh"))
+        Files.createFile(install.resolve("Aegis Remote Desktop.exe"))
+        val link = scripts.resolve(WINDOWS_OPENSSH_SCRIPT_NAMES.first())
+        val otherScript = Files.move(link, home.resolve("other.ps1"))
         try {
-            assertEquals(scriptRoot, locateWindowsOpenSshScriptDirectory())
-        } finally {
-            if (previousProperty == null) {
-                System.clearProperty("aegis.openssh.scripts")
-            } else {
-                System.setProperty("aegis.openssh.scripts", previousProperty)
-            }
+            Files.createSymbolicLink(link, otherScript)
+        } catch (error: IOException) {
+            assumeNoException(error)
+        } catch (error: UnsupportedOperationException) {
+            assumeNoException(error)
         }
+        assertNull(selectWindowsOpenSshScriptDirectory(emptyList(), emptyList()) { programFiles })
     }
 
     private fun detectorWithNetworkCategories(categories: List<String>): WindowsPreflightDetector {
@@ -198,7 +239,7 @@ class WindowsPreflightTest {
         )
     }
 
-    private fun temporaryHome(): Path = Files.createTempDirectory("aegis-windows-preflight-home")
+    private fun temporaryHome(): Path = temporaryFolder.newFolder().toPath()
 
     private fun createOpenSshScriptTree(directory: Path): Path {
         Files.createDirectories(directory)

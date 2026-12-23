@@ -49,10 +49,17 @@ class DesktopWebRtcRuntimeTest {
                 val capturedFrame = firstFrame.await()
                 assertTrue(capturedFrame.width > 0)
                 assertTrue(capturedFrame.height > 0)
+                // A slower source must survive a change to an interactive profile
+                // and back without replacing the bound video track.
+                for (fps in listOf(60, 30)) {
+                    session.reconfigure(CaptureConfig(monitor.id, 640, 480, fps))
+                    val next = withTimeout(10_000) { session.frames.first() }
+                    assertTrue(next.width > 0 && next.height > 0)
+                }
             } finally {
                 firstFrame.cancel()
+                // The bound track belongs to the capture session and is disposed by close().
                 session.close()
-                track.dispose()
                 factory.dispose()
             }
         }

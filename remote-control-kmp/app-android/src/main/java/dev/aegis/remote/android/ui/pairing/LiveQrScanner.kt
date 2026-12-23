@@ -21,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -64,6 +65,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
@@ -84,10 +87,17 @@ fun LiveQrScanner(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var permissionGranted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
-        )
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+
+    fun hasCameraAccess() = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    var permissionGranted by remember { mutableStateOf(hasCameraAccess()) }
+    DisposableEffect(lifecycle) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) permissionGranted = hasCameraAccess()
+            }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
     var requestCount by remember { mutableIntStateOf(0) }
     val permissionLauncher =
@@ -101,7 +111,10 @@ fun LiveQrScanner(
     }
 
     if (permissionGranted) {
-        CameraQrPreview(onQrCode = onQrCode, modifier = modifier)
+        var attempt by remember { mutableIntStateOf(0) }
+        androidx.compose.runtime.key(attempt) {
+            CameraQrPreview(onQrCode = onQrCode, onRetry = { attempt++ }, modifier = modifier)
+        }
     } else {
         CameraPermissionCard(
             previouslyDenied = requestCount > 0,
@@ -167,6 +180,7 @@ private fun CameraPermissionCard(
 @Composable
 private fun CameraQrPreview(
     onQrCode: (String) -> Unit,
+    onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -180,8 +194,7 @@ private fun CameraQrPreview(
             }
         }
     var camera by remember { mutableStateOf<Camera?>(null) }
-    var torchEnabled by remember { mutableStateOf(false) }
-    var cameraError by remember { mutableStateOf<String?>(null) }
+    var cameraError by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner, previewView) {
         val cameraExecutor = Executors.newSingleThreadExecutor()
@@ -226,8 +239,9 @@ private fun CameraQrPreview(
                         )
                     camera = boundCamera
                     analyzer =
-                        MlKitQrFrameAnalyzer(boundCamera, mainExecutor) { payload -> latestOnQrCode(payload) }
-                            .also { imageAnalysis.setAnalyzer(cameraExecutor, it) }
+                        MlKitQrFrameAnalyzer(boundCamera, mainExecutor) { payload ->
+                            if (!disposed.get()) latestOnQrCode(payload)
+                        }.also { imageAnalysis.setAnalyzer(cameraExecutor, it) }
                     previewView.post {
                         if (disposed.get() || previewView.width <= 0 || previewView.height <= 0) return@post
                         val center =
@@ -244,8 +258,8 @@ private fun CameraQrPreview(
                                 .build()
                         boundCamera.cameraControl.startFocusAndMetering(focusAction)
                     }
-                }.onFailure { error ->
-                    cameraError = error.message ?: context.getString(R.string.camera_start_error)
+                }.onFailure {
+                    cameraError = true
                 }
             },
             mainExecutor,
@@ -273,89 +287,99 @@ private fun CameraQrPreview(
             factory = { previewView },
             modifier = Modifier.fillMaxSize(),
         )
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth(0.78f)
-                    .aspectRatio(1f)
-                    .align(Alignment.Center)
-                    .border(2.dp, OnyxColors.Primary, RoundedCornerShape(12.dp)),
-        )
+        ScannerOverlay(camera, cameraError, onRetry)
+    }
+}
+
+@Composable
+private fun BoxScope.ScannerOverlay(
+    camera: Camera?,
+    cameraError: Boolean,
+    onRetry: () -> Unit,
+) {
+    var torchEnabled by remember(camera) { mutableStateOf(false) }
+    Box(
+        modifier =
+            Modifier
+                .fillMaxWidth(0.78f)
+                .aspectRatio(1f)
+                .align(Alignment.Center)
+                .border(2.dp, OnyxColors.Primary, RoundedCornerShape(12.dp)),
+    )
+    Row(
+        modifier =
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Row(
             modifier =
                 Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(12.dp),
+                    .weight(1f)
+                    .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
+            Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, tint = OnyxColors.Primary)
+            Text(
+                stringResource(R.string.camera_point_at_qr),
+                color = OnyxColors.OnSurfaceStrong,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (camera?.cameraInfo?.hasFlashUnit() == true) {
+            IconButton(
+                onClick = {
+                    torchEnabled = !torchEnabled
+                    camera.cameraControl.enableTorch(torchEnabled)
+                },
                 modifier =
                     Modifier
-                        .weight(1f)
-                        .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .size(40.dp)
+                        .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(999.dp)),
             ) {
-                Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, tint = OnyxColors.Primary)
-                Text(
-                    stringResource(R.string.camera_point_at_qr),
-                    color = OnyxColors.OnSurfaceStrong,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Icon(
+                    imageVector = if (torchEnabled) Icons.Outlined.FlashOff else Icons.Outlined.FlashOn,
+                    contentDescription =
+                        stringResource(
+                            if (torchEnabled) R.string.camera_torch_off else R.string.camera_torch_on,
+                        ),
+                    tint = OnyxColors.OnSurfaceStrong,
                 )
             }
-            if (camera?.cameraInfo?.hasFlashUnit() == true) {
-                IconButton(
-                    onClick = {
-                        torchEnabled = !torchEnabled
-                        camera?.cameraControl?.enableTorch(torchEnabled)
-                    },
-                    modifier =
-                        Modifier
-                            .size(40.dp)
-                            .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(999.dp)),
-                ) {
-                    Icon(
-                        imageVector = if (torchEnabled) Icons.Outlined.FlashOff else Icons.Outlined.FlashOn,
-                        contentDescription =
-                            stringResource(
-                                if (torchEnabled) R.string.camera_torch_off else R.string.camera_torch_on,
-                            ),
-                        tint = OnyxColors.OnSurfaceStrong,
-                    )
-                }
-            }
         }
-        cameraError?.let { error ->
-            Text(
-                text = error,
-                color = OnyxColors.Error,
-                modifier =
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(12.dp)
-                        .background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(12.dp))
-                        .padding(12.dp),
-            )
+    }
+    if (cameraError) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier =
+                Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .padding(12.dp),
+        ) {
+            Text(stringResource(R.string.camera_start_error), color = OnyxColors.Error)
+            Button(onClick = onRetry) { Text(stringResource(R.string.try_again)) }
         }
-        if (cameraError == null) {
-            Text(
-                text = stringResource(R.string.camera_detection_hint),
-                color = OnyxColors.OnSurfaceStrong,
-                textAlign = TextAlign.Center,
-                modifier =
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(12.dp)
-                        .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-            )
-        }
+    } else {
+        Text(
+            text = stringResource(R.string.camera_detection_hint),
+            color = OnyxColors.OnSurfaceStrong,
+            textAlign = TextAlign.Center,
+            modifier =
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(12.dp)
+                    .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+        )
     }
 }
 

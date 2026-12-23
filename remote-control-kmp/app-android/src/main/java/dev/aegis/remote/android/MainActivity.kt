@@ -26,11 +26,13 @@ class MainActivity : ComponentActivity() {
 private const val LANGUAGE_PREFERENCES = "aegis-language"
 private const val LANGUAGE_KEY = "language-tag"
 
-private fun Context.withAegisLocale(): Context {
-    val languageTag =
-        getSharedPreferences(LANGUAGE_PREFERENCES, Context.MODE_PRIVATE)
-            .getString(LANGUAGE_KEY, null)
-            .orEmpty()
+internal fun Context.selectedLanguage(): String =
+    getSharedPreferences(LANGUAGE_PREFERENCES, Context.MODE_PRIVATE)
+        .getString(LANGUAGE_KEY, null)
+        .orEmpty()
+
+internal fun Context.withAegisLocale(): Context {
+    val languageTag = selectedLanguage()
     if (languageTag.isBlank()) return this
     val configuration =
         Configuration(resources.configuration).apply {

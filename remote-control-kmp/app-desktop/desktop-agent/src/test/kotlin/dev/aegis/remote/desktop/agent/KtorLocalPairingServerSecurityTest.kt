@@ -2,9 +2,13 @@ package dev.aegis.remote.desktop.agent
 
 import dev.aegis.remote.core.model.DeviceId
 import dev.aegis.remote.core.model.DeviceIdentityCanonicalEncoding
+import dev.aegis.remote.core.model.DevicePermissions
 import dev.aegis.remote.core.model.DevicePublicIdentity
 import dev.aegis.remote.core.model.IdentitySecurityLevel
 import dev.aegis.remote.core.model.IdentitySignatureAlgorithm
+import dev.aegis.remote.core.model.MacAddress
+import dev.aegis.remote.core.model.WakeOnLanCapability
+import dev.aegis.remote.core.model.WakeOnLanConfig
 import dev.aegis.remote.core.pairing.LanAuthorizationStatus
 import dev.aegis.remote.core.pairing.LanRegisterRequest
 import dev.aegis.remote.core.pairing.LanRegisterResponse
@@ -153,13 +157,14 @@ class KtorLocalPairingServerSecurityTest {
         }
 
     @Test
-    fun refreshRotatesOnlyShortLivedQrValues() =
+    fun refreshRotatesQrValuesAndUpdatesAddressesWithoutChangingIdentity() =
         runTest {
             var now = 1_000L
             val directory = Files.createTempDirectory("aegis-qr-refresh")
+            var hosts = listOf("127.0.0.1")
             val server =
                 KtorLocalPairingServer(
-                    advertisedHosts = { listOf("127.0.0.1") },
+                    advertisedHosts = { hosts },
                     port = availablePort(),
                     clock = { now },
                     tlsIdentityStore = EphemeralLocalTlsIdentityStore(),
@@ -168,13 +173,19 @@ class KtorLocalPairingServerSecurityTest {
             try {
                 val first = server.start(onPairingRequest = { PairingRequestDispatchResult.Accepted })
                 now += 5_000L
+                hosts = hosts + "100.80.20.10"
                 val second = server.refreshPairingSession()
 
+                assertEquals(first.url, second.url)
+                assertEquals(hosts, second.hosts)
+                assertEquals("100.80.20.10", second.tailscaleHost)
                 assertNotEquals(first.tokenId, second.tokenId)
                 assertNotEquals(first.pairingSecret, second.pairingSecret)
                 assertEquals(first.agentFingerprint, second.agentFingerprint)
                 assertTrue(first.hostIdentity.matches(second.hostIdentity))
                 assertEquals(now, second.issuedAtEpochMillis)
+                hosts = listOf("127.0.0.1")
+                assertEquals(null, server.refreshPairingSession().tailscaleHost)
             } finally {
                 server.stop()
                 directory.toFile().deleteRecursively()
@@ -461,7 +472,19 @@ class KtorLocalPairingServerSecurityTest {
                 server.reject(firstRequestId)
                 assertEquals(LocalPairingRequestStatus.Rejected, statusResponse(session.port, session.agentFingerprint, firstRequestId).status)
 
-                server.refreshPairingSession()
+                val failedSession = server.refreshPairingSession()
+                val failedPayload = getPayload(failedSession.port, failedSession.agentFingerprint)
+                val failedRequest = signedPairingRequest(failedPayload, failedSession, phoneIdentity)
+                val response = postResponse(failedSession.port, failedSession.agentFingerprint, failedRequest)
+                val failedId = assertNotNull(json.decodeFromString<LocalPairingResponse>(response.second).requestId)
+                server.holdPendingApproval(failedId)
+                server.failApproval(failedId, "SSH-7334")
+                server.approve(failedId, testApprovedProfile(failedSession.agentFingerprint))
+                val failed = statusResponse(failedSession.port, failedSession.agentFingerprint, failedId)
+                assertEquals(LocalPairingRequestStatus.Rejected, failed.status)
+                assertTrue(failed.message.startsWith("SSH-7334:"))
+                assertEquals(null, failed.profile)
+
                 val secondSession = server.refreshPairingSession()
                 val secondPayload = getPayload(secondSession.port, secondSession.agentFingerprint)
                 val secondResponse =
@@ -507,10 +530,26 @@ class KtorLocalPairingServerSecurityTest {
                     LocalPairingRequestStatus.Pending,
                     statusResponse(session.port, session.agentFingerprint, requestId).status,
                 )
-                server.approve(requestId, testApprovedProfile(session.agentFingerprint))
+                val adapter = WakeOnLanConfig(macAddress = MacAddress("00:11:22:33:44:55"), capability = WakeOnLanCapability.Supported)
+                val profile =
+                    testApprovedProfile(session.agentFingerprint).copy(
+                        permissions = DevicePermissions(wakeOnLan = true),
+                        wakeOnLanAdapters = listOf(adapter),
+                    )
+                server.bindDevicePermissionsLookup { id -> profile.permissions.takeIf { profile.authorizedDeviceId == id } }
+                server.approve(requestId, profile)
                 val approved = statusResponse(session.port, session.agentFingerprint, requestId)
                 assertEquals(LocalPairingRequestStatus.Approved, approved.status)
                 assertEquals("local-phone", approved.profile?.authorizedDeviceId)
+                assertEquals(listOf(adapter), approved.profile?.wakeOnLanAdapters)
+                server.bindDevicePermissionsLookup { DevicePermissions(wakeOnLan = false) }
+                val denied = statusResponse(session.port, session.agentFingerprint, requestId)
+                assertEquals(false, denied.profile?.permissions?.wakeOnLan)
+                assertTrue(assertNotNull(denied.profile).wakeOnLanAdapters.isEmpty())
+                server.bindDevicePermissionsLookup { profile.permissions }
+                now += 121_000L
+                val expired = statusResponse(session.port, session.agentFingerprint, requestId)
+                assertTrue(assertNotNull(expired.profile).wakeOnLanAdapters.isEmpty())
             } finally {
                 server.stop()
                 directory.toFile().deleteRecursively()
@@ -577,6 +616,15 @@ class KtorLocalPairingServerSecurityTest {
                     }
                 }
                 val session = server.start(onPairingRequest = { PairingRequestDispatchResult.Accepted })
+                server.bindDevicePermissionsLookup { id -> DevicePermissions(wakeOnLan = true).takeIf { id == "active-phone" } }
+                val activeBody =
+                    postLanRegister(
+                        session.port,
+                        session.agentFingerprint,
+                        LanRegisterRequest(fingerprint = "SHA256:host", authorizedDeviceId = "active-phone"),
+                    ).second
+                assertEquals(true, json.decodeFromString<LanRegisterResponse>(activeBody).permissions?.wakeOnLan)
+                assertTrue("macAddress" !in activeBody && "wakeOnLanAdapters" !in activeBody)
                 val revoked =
                     json.decodeFromString<LanRegisterResponse>(
                         postLanRegister(

@@ -1,6 +1,5 @@
 package dev.aegis.remote.android.home
 
-import dev.aegis.remote.android.pairing.LocalPairingPollingOutcome
 import dev.aegis.remote.android.pairing.isTransientLocalPairingFailure
 import dev.aegis.remote.android.pairing.resolveVerifiedLocalPairingEndpoint
 import dev.aegis.remote.android.security.AndroidSshEnrollmentKey
@@ -9,8 +8,11 @@ import dev.aegis.remote.core.pairing.LocalPairingRequestStatus
 import dev.aegis.remote.core.pairing.localPairingDeviceProofPayload
 import dev.aegis.remote.core.pairing.localPairingProofPayload
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Base64
 
 /** Owns the outbound request part of pairing without owning the UI lifecycle job. */
@@ -29,8 +31,6 @@ internal class PairingRequestCoordinator(
     private val sshEnrollmentKeyStore = dependencies.sshEnrollmentKeyStore
     private val localPairingClient = dependencies.localPairingClient
     private val localPairingCrypto = dependencies.localPairingCrypto
-    private val localPairingQrVerifier = dependencies.localPairingQrVerifier
-    private val localPairingQrPayloadParser = dependencies.localPairingQrPayloadParser
 
     fun start(sourceDraft: LocalPairingDraft): Job {
         val draft = sourceDraft.copy(requestId = null, discoveredHost = null)
@@ -70,7 +70,19 @@ internal class PairingRequestCoordinator(
     private suspend fun submitRequest(draft: LocalPairingDraft) {
         pairingLog("Starting scanned QR verification against the advertised desktop endpoints", null)
         val identity = localPairingIdentityStore.get()
-        val deviceIdentity = deviceIdentityStore.getOrCreate()
+        val (deviceIdentity, endpoint) =
+            withContext(Dispatchers.IO) {
+                val device = async { deviceIdentityStore.getOrCreate() }
+                val verified =
+                    resolveVerifiedLocalPairingEndpoint(
+                        pairingUrls = (listOf(draft.pairingUrl) + draft.pairingUrls).filter(String::isNotBlank),
+                        expectedAgentFingerprint = checkNotNull(draft.agentFingerprint),
+                        expectedPairingCode = draft.pairingCode,
+                        client = localPairingClient,
+                    )
+                device.await() to verified
+            }
+        // A failed discovery must not leave a new SSH credential in the phone's store.
         val enrollmentKey =
             if (draft.sshCredentialRef != null && draft.sshPublicKey.isNotBlank()) {
                 AndroidSshEnrollmentKey(
@@ -80,13 +92,6 @@ internal class PairingRequestCoordinator(
             } else {
                 sshEnrollmentKeyStore.create("aegis-${deviceIdentity.publicIdentity.deviceId.value.take(24)}")
             }
-        val endpoint =
-            resolveVerifiedLocalPairingEndpoint(
-                pairingUrls = (listOf(draft.pairingUrl) + draft.pairingUrls).filter(String::isNotBlank),
-                expectedAgentFingerprint = checkNotNull(draft.agentFingerprint),
-                expectedPairingCode = draft.pairingCode,
-                client = localPairingClient,
-            )
         val requestDraft =
             draft.copy(
                 phoneName = identity.displayName,

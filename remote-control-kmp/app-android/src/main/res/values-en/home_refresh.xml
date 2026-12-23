@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_settings">Settings</string>
+    <string name="home_show_addresses">Show addresses in the list</string>
+    <string name="home_recent_first">Most recent connections first</string>
+    <string name="home_search">Find a computer</string>
+    <string name="home_no_match">No matching computers.</string>
+    <string name="home_online_count">Online · %1$d of %2$d</string>
+    <string name="home_connection_settings">Connection and settings</string>
+    <string name="home_view_only">View only</string>
+</resources>

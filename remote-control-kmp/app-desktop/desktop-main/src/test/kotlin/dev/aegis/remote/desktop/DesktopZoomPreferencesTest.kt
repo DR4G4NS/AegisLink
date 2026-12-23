@@ -46,7 +46,7 @@ class DesktopZoomPreferencesTest {
             val startupDensity = DesktopZoomPreferences.effectiveDensity(Density(2f, 1.25f), startupPreferences.load())
 
             assertEquals(3.4f, startupDensity.density)
-            assertEquals(2.125f, startupDensity.fontScale)
+            assertEquals(1.25f, startupDensity.fontScale)
         }
     }
 
@@ -84,7 +84,7 @@ class DesktopZoomPreferencesTest {
         repeat(4) {
             val effective = DesktopZoomPreferences.effectiveDensity(base, 150)
             assertEquals(3f, effective.density)
-            assertEquals(2.25f, effective.fontScale)
+            assertEquals(1.5f, effective.fontScale)
         }
     }
 

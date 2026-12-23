@@ -56,11 +56,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal data class DesktopStartupSettings(
     val clipboardSyncEnabled: Boolean,
     val storedRelayConfig: RelayConfig?,
+    val relayPaused: Boolean,
     val autostart: DesktopAutostartStatus,
     val monitors: List<MonitorInfo>,
     val capabilities: DesktopCapabilityReport,
     val manualConnectionInfo: DesktopManualConnectionInfo,
     val openSshAvailable: Boolean,
+    val wakeOnLanAdapters: List<DesktopWakeOnLanAdapter>,
     val warnings: List<String>,
 )
 
@@ -95,7 +97,10 @@ internal class DesktopSettingsCoordinator(
     private val inputHandlers = dependencies.inputHandlers
     private val updateState = dependencies.updateState
 
-    suspend fun loadStartupSettings(pairingUrl: String): DesktopStartupSettings {
+    suspend fun loadStartupSettings(
+        pairingUrl: String,
+        hasRelayConnector: Boolean = false,
+    ): DesktopStartupSettings {
         val warnings = mutableListOf<String>()
         val clipboardSyncEnabled = loadClipboardSyncSetting(warnings)
         val storedRelayConfig = loadRelayConfig(warnings)
@@ -110,11 +115,13 @@ internal class DesktopSettingsCoordinator(
         return DesktopStartupSettings(
             clipboardSyncEnabled = clipboardSyncEnabled,
             storedRelayConfig = storedRelayConfig,
+            relayPaused = (hasRelayConnector || storedRelayConfig != null) && loadRelayPause(warnings),
             autostart = autostart,
             monitors = monitors,
             capabilities = capabilities,
             manualConnectionInfo = manualConnectionInfo,
             openSshAvailable = openSshAvailable,
+            wakeOnLanAdapters = managedOpenSsh?.wakeOnLanConfigs.orEmpty().map { it.desktopWakeAdapter() },
             warnings = warnings,
         )
     }
@@ -127,10 +134,17 @@ internal class DesktopSettingsCoordinator(
             }
 
     private suspend fun loadRelayConfig(warnings: MutableList<String>): RelayConfig? =
-        runCatching { relayConfigRepository.getRelayConfig() }
+        runCatching { relayConfigRepository.getRelayConfig()?.takeIf { it.relayUrl.isNotBlank() } }
             .getOrElse { error ->
                 warnings += "Relay setting unavailable: ${error.message ?: error.javaClass.simpleName}"
                 null
+            }
+
+    private suspend fun loadRelayPause(warnings: MutableList<String>): Boolean =
+        runCatching { settingsRepository.getBoolean(DESKTOP_RELAY_PAUSED_KEY, default = false) }
+            .getOrElse {
+                warnings += "Relay preference unavailable. Automatic registration is paused."
+                true
             }
 
     private suspend fun loadAutostartStatus(warnings: MutableList<String>): DesktopAutostartStatus =

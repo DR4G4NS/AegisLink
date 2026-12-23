@@ -28,11 +28,12 @@ class AdaptiveQualitySessionController(
         mode: QualityMode,
         stats: ConnectionStats,
         monitorId: MonitorId?,
+        adjust: (VideoConfig) -> VideoConfig = { it },
     ): VideoConfig? {
         if (!stats.hasMeasuredCongestion()) {
             return null
         }
-        val nextConfig = qualityController.choose(mode, stats, monitorId)
+        val nextConfig = adjust(qualityController.choose(mode, stats, monitorId))
         if (nextConfig == lastAppliedConfig) {
             pendingConfig = null
             pendingSamples = 0
@@ -55,10 +56,15 @@ class AdaptiveQualitySessionController(
         }
 
         dataChannelClient.setQuality(nextConfig)
-        lastAppliedConfig = nextConfig
-        lastAppliedAtEpochMillis = now
+        recordApplied(nextConfig)
+        return nextConfig
+    }
+
+    /** Initial and manual choices also start a fresh hysteresis window. */
+    fun recordApplied(config: VideoConfig) {
+        lastAppliedConfig = config
+        lastAppliedAtEpochMillis = clock()
         pendingConfig = null
         pendingSamples = 0
-        return nextConfig
     }
 }

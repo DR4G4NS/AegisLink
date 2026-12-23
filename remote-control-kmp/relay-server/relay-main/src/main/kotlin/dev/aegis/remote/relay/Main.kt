@@ -8,7 +8,7 @@ import java.util.Base64
 fun main() {
     val runtime = environmentRelayRuntime()
     try {
-        embeddedServer(Netty, host = "0.0.0.0", port = runtime.port) {
+        embeddedServer(Netty, host = runtime.bindHost, port = runtime.port) {
             relayServerModule(
                 registry = runtime.registry,
                 rateLimiter = runtime.rateLimiter,
@@ -63,6 +63,7 @@ private fun environmentRelayRuntime(): RelayApplicationRuntime {
                 ?.let { SharedStoreRelayRateLimiter(store = JsonRelayRateLimitStore(it)) }
             ?: InMemoryRelayRateLimiter()
     return RelayApplicationRuntime(
+        bindHost = relayBindHost(environmentValue("AEGIS_RELAY_LOOPBACK_ONLY")),
         port = System.getenv("PORT")?.toIntOrNull() ?: 8080,
         registry = registry,
         rateLimiter = rateLimiter,
@@ -79,6 +80,7 @@ private fun environmentRelayRuntime(): RelayApplicationRuntime {
 }
 
 private data class RelayApplicationRuntime(
+    val bindHost: String,
     val port: Int,
     val registry: InMemoryRelayRegistry,
     val rateLimiter: RelayRateLimiter,
@@ -92,6 +94,13 @@ private data class RelayApplicationRuntime(
 }
 
 private fun environmentValue(name: String): String? = System.getenv(name)?.trim()?.takeIf(String::isNotEmpty)
+
+internal fun relayBindHost(loopbackOnly: String?): String =
+    when (loopbackOnly) {
+        null, "false" -> "0.0.0.0"
+        "true" -> "127.0.0.1"
+        else -> error("AEGIS_RELAY_LOOPBACK_ONLY must be true or false")
+    }
 
 /**
  * Public relay instances must provide a stable server-side HMAC key so stored

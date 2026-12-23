@@ -5,7 +5,6 @@ import dev.aegis.remote.core.model.RelayDeviceId
 import dev.aegis.remote.core.model.SessionId
 import dev.aegis.remote.core.relay.RelayDeviceEvent
 import dev.aegis.remote.core.relay.RelayDeviceEventChannel
-import dev.aegis.remote.core.relay.RelayDeviceRegistration
 import dev.aegis.remote.core.relay.RelayRegistration
 import dev.aegis.remote.core.relay.RelayTurnCredentials
 import dev.aegis.remote.core.relay.RevokeRelayDeviceV2Response
@@ -31,6 +30,9 @@ interface DesktopRelayConnector {
     suspend fun localPublicIdentity(): DevicePublicIdentity
 
     suspend fun openDeviceEvents(): Flow<RelayDeviceEvent>
+
+    /** Close only the event socket. The connector remains usable on resume. */
+    suspend fun closeDeviceEvents() {}
 
     suspend fun approveSession(
         sessionId: SessionId,
@@ -105,6 +107,12 @@ class KtorDesktopRelayConnector(
         return channel.incoming
     }
 
+    override suspend fun closeDeviceEvents() {
+        val channel = eventChannel
+        eventChannel = null
+        channel?.close()
+    }
+
     override suspend fun approveSession(
         sessionId: SessionId,
         approved: Boolean,
@@ -131,22 +139,19 @@ class KtorDesktopRelayConnector(
         displayName: String,
         remoteAccessEnabled: Boolean,
     ): RelayIdentityRotationResult {
-        eventChannel?.close()
-        eventChannel = null
+        closeDeviceEvents()
         return identityLifecycle.rotate(reason, displayName, remoteAccessEnabled).also {
             knownRelayDeviceId = it.registration.relayDeviceId
         }
     }
 
     override suspend fun revokeIdentity(): RevokeRelayDeviceV2Response {
-        eventChannel?.close()
-        eventChannel = null
+        closeDeviceEvents()
         return identityLifecycle.revoke()
     }
 
     override suspend fun close() {
-        eventChannel?.close()
-        eventChannel = null
+        closeDeviceEvents()
         relayClient.close()
     }
 

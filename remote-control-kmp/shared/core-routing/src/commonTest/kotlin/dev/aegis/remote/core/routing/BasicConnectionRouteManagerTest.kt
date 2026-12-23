@@ -9,12 +9,32 @@ import dev.aegis.remote.core.model.HostAddress
 import dev.aegis.remote.core.model.RelayDeviceId
 import dev.aegis.remote.core.model.RouteEvidence
 import dev.aegis.remote.core.model.RouteHealth
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 
 class BasicConnectionRouteManagerTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun simultaneousProbesPreservePriorityAndOrdering() =
+        runTest {
+            val routes =
+                BasicConnectionRouteManager(
+                    healthChecker =
+                        RouteHealthChecker { route ->
+                            delay(if (route.type == ConnectionRouteType.Lan) 200L else 100L)
+                            RouteHealth(route.type, available = true)
+                        },
+                    clock = { testScheduler.currentTime },
+                )
+            val diagnostics = routes.detectAvailableRoutes(profile())
+            assertEquals(200L, diagnostics.testedAtEpochMillis)
+            assertEquals(ConnectionRouteType.Lan, diagnostics.health.first().routeType)
+            assertEquals(ConnectionRouteType.Lan, routes.selectBestRoute(profile(), diagnostics)?.type)
+        }
+
     @Test
     fun selectsLanBeforeVpnAndRelayRoutes() =
         runTest {
@@ -30,6 +50,47 @@ class BasicConnectionRouteManagerTest {
 
             assertEquals(ConnectionRouteType.Lan, diagnostics.selectedRoute)
             assertEquals(ConnectionRouteType.Lan, selected?.type)
+        }
+
+    @Test
+    fun vpnPreferenceIsPerProfileAndPreservesAllProbeResults() =
+        runTest {
+            val pc = profile()
+            val manager =
+                BasicConnectionRouteManager(
+                    healthChecker = RouteHealthChecker { RouteHealth(it.type, available = true) },
+                    clock = { 100L },
+                    preferVpn = { it.id == pc.id },
+                )
+            val diagnostics = manager.detectAvailableRoutes(pc)
+            assertEquals(
+                listOf(
+                    ConnectionRouteType.Lan,
+                    ConnectionRouteType.Vpn,
+                    ConnectionRouteType.StunDirect,
+                    ConnectionRouteType.TurnRelay,
+                    ConnectionRouteType.ReverseRelay,
+                ),
+                diagnostics.health.map { it.routeType },
+            )
+            assertEquals(ConnectionRouteType.Vpn, diagnostics.selectedRoute)
+            assertEquals(ConnectionRouteType.Vpn, manager.selectBestRoute(pc, diagnostics)?.type)
+            val other = pc.copy(id = DeviceProfileId("pc-2"))
+            assertEquals(ConnectionRouteType.Lan, manager.selectBestRoute(other, manager.detectAvailableRoutes(other))?.type)
+        }
+
+    @Test
+    fun unavailableVpnCannotDisplaceAReachableLanEvenWithAHint() =
+        runTest {
+            val manager =
+                BasicConnectionRouteManager(
+                    healthChecker = RouteHealthChecker { RouteHealth(it.type, available = it is ConnectionRoute.LanRoute, hint = true) },
+                    clock = { 100L },
+                    preferVpn = { true },
+                )
+            val diagnostics = manager.detectAvailableRoutes(profile())
+            assertEquals(ConnectionRouteType.Lan, diagnostics.selectedRoute)
+            assertIs<ConnectionRoute.LanRoute>(manager.selectBestRoute(profile(), diagnostics))
         }
 
     @Test

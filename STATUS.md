@@ -8,7 +8,7 @@ Updated: 2026-09-22.
 
 - Source-only repository with a fresh public history, MIT license, contribution guidance and private vulnerability reporting.
 - Android and Windows text alignment fixes, including button labels, introductory text, empty states and pairing headings.
-- Separate static website at [dr4g4ns.github.io/AegisLink-web](https://dr4g4ns.github.io/AegisLink-web/), with its own source repository and deployment workflow.
+- Interactive product guide in [DR4 Utilities](https://dr4g4ns.github.io/DR4-Utilities/#aegislink).
 - Repaired OpenSSH acquisition for packaging, complete release checksum coverage and temporary signing-key cleanup.
 - Automatic development pre-releases after successful `main` CI, and stable release publication after semantic-version tag builds pass signing and release gates. Development downloads do not close the production blockers below.
 

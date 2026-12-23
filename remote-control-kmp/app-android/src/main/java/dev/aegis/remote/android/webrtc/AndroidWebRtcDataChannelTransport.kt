@@ -9,6 +9,8 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.webrtc.DataChannel
 import java.nio.ByteBuffer
 
@@ -18,6 +20,8 @@ interface AndroidDataChannelHandle {
     fun unregister()
 
     fun sendText(payload: String): Boolean
+
+    fun sendUtf8(payload: ByteArray): Boolean = sendText(payload.decodeToString())
 
     fun bufferedAmountBytes(): Long = 0L
 
@@ -54,7 +58,9 @@ class NativeAndroidDataChannelHandle(
         channel.unregisterObserver()
     }
 
-    override fun sendText(payload: String): Boolean = channel.send(DataChannel.Buffer(ByteBuffer.wrap(payload.toByteArray(Charsets.UTF_8)), false))
+    override fun sendText(payload: String): Boolean = sendUtf8(payload.encodeToByteArray())
+
+    override fun sendUtf8(payload: ByteArray): Boolean = channel.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false))
 
     override fun bufferedAmountBytes(): Long = channel.bufferedAmount()
 
@@ -81,6 +87,8 @@ class AndroidWebRtcDataChannelTextTransport(
 
     @Volatile
     private var failedClosed = false
+    private val outbound = Mutex()
+    private var disposed = false
 
     init {
         handle.register(
@@ -102,20 +110,24 @@ class AndroidWebRtcDataChannelTextTransport(
     }
 
     override suspend fun sendText(payload: String) {
-        require(payload.isProtocolTextPayloadWithinLimit()) {
+        val bytes = payload.encodeToByteArray()
+        require(bytes.size <= MAX_PROTOCOL_TEXT_PAYLOAD_BYTES) {
             "WebRTC DataChannel text payload exceeds $MAX_PROTOCOL_TEXT_PAYLOAD_BYTES bytes"
         }
+        outbound.withLock { sendWhileOpen(bytes) }
+    }
+
+    private fun sendWhileOpen(bytes: ByteArray) {
         check(!failedClosed && handle.isOpen()) { "WebRTC DataChannel is not open" }
-        val payloadBytes = payload.toByteArray(Charsets.UTF_8).size
         when (
             outboundSendDisposition(
                 bufferedAmountBytes = handle.bufferedAmountBytes(),
-                payloadBytes = payloadBytes,
+                payloadBytes = bytes.size,
                 dropWhenOverCapacity = dropWhenOverCapacity,
             )
         ) {
             OutboundSendDisposition.Send -> {
-                check(handle.sendText(payload)) { "WebRTC DataChannel rejected outgoing text payload" }
+                check(handle.sendUtf8(bytes)) { "WebRTC DataChannel rejected outgoing text payload" }
             }
 
             OutboundSendDisposition.Drop -> {
@@ -131,15 +143,23 @@ class AndroidWebRtcDataChannelTextTransport(
     override suspend fun close() {
         failedClosed = true
         incoming.cancel()
-        handle.unregister()
-        handle.close()
+        outbound.withLock {
+            if (disposed) return
+            disposed = true
+            try {
+                handle.unregister()
+            } finally {
+                handle.close()
+            }
+        }
     }
 
     private fun failClosed(cause: Throwable) {
         if (failedClosed) return
         failedClosed = true
+        // The collector closes the native handle. Never wait for a send or
+        // dispose the channel from inside a native WebRTC callback.
         incoming.close(cause)
-        handle.close()
     }
 }
 

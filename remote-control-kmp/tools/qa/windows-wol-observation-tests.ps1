@@ -11,7 +11,7 @@ $uninstallScript = Join-Path $openSshRoot 'uninstall-aegis-openssh.ps1'
 
 foreach ($path in @($installScript, $inspectScript, $uninstallScript)) {
     $source = Get-Content -LiteralPath $path -Raw
-    if ($source -match '(?im)\bSet-NetAdapterPowerManagement\b') {
+    if ($source -match '(?im)\bSet-NetAdapter(PowerManagement|AdvancedProperty)\b') {
         throw "TST-7201: WOL observation script invokes a power-management setter: $path"
     }
 }
@@ -60,7 +60,18 @@ function Get-NetAdapterPowerManagement {
     return [pscustomobject]@{ WakeOnMagicPacket = $script:wolFixture.wakeState }
 }
 
-function Get-ObservedWolConfig([string]$WakeState, [switch]$QueryFails, [switch]$WithoutIp) {
+function Get-NetAdapterAdvancedProperty {
+    [CmdletBinding()]
+    param([string]$Name, [switch]$AllProperties, [string]$RegistryKeyword)
+    if (-not $AllProperties -or $RegistryKeyword -ne '*WakeOnMagicPacket') { throw 'invalid lookup' }
+    return @(
+        [pscustomobject]@{ Name = 'Other'; RegistryKeyword = '*WakeOnMagicPacket'; RegistryValue = @('1') }
+        [pscustomobject]@{ Name = $Name; RegistryKeyword = 'DisableWakeOnMagic'; RegistryValue = @('0') }
+        [pscustomobject]@{ Name = $Name; RegistryKeyword = '*WakeOnMagicPacket'; RegistryValue = @($script:wolFixture.driverValue) }
+    )
+}
+
+function Get-ObservedWolConfig([string]$WakeState, [switch]$QueryFails, [switch]$WithoutIp, [string]$DriverValue) {
     $script:wolFixture = [pscustomobject]@{
         adapter = [pscustomobject]@{
             Name = 'Ethernet Test'
@@ -70,6 +81,7 @@ function Get-ObservedWolConfig([string]$WakeState, [switch]$QueryFails, [switch]
             Status = 'Down'
         }
         wakeState = $WakeState
+        driverValue = $DriverValue
         queryFails = $QueryFails.IsPresent
         hasIp = -not $WithoutIp.IsPresent
     }
@@ -108,4 +120,17 @@ if ($queryFailed.capability -ne 'Unknown' -or
     throw 'TST-7208: failed WOL query was not reported as unknown with diagnostics.'
 }
 
-Write-Host 'WOL observation tests passed: no provisioning setter; Enabled, Disabled, Unsupported, and query-failure payloads are classified honestly.' -ForegroundColor Green
+$driverEnabled = Get-ObservedWolConfig 'Unknown' -QueryFails -DriverValue '1'
+$driverDisabled = Get-ObservedWolConfig 'Unknown' -QueryFails -DriverValue '0'
+$driverInvalid = Get-ObservedWolConfig 'Unknown' -QueryFails -DriverValue '10'
+if ($driverEnabled.capability -ne 'Supported' -or $driverDisabled.capabilityReason -notmatch 'WOL-7204' -or
+    $driverInvalid.capabilityReason -notmatch 'WOL-7203') {
+    throw 'TST-7209: the standardized Magic Packet fallback was not classified correctly.'
+}
+
+if ((Get-ObservedWolConfig 'Disabled' -DriverValue '1').capability -ne 'Unknown' -or
+    (Get-ObservedWolConfig 'Unsupported' -DriverValue '1').capability -ne 'Unsupported') {
+    throw 'TST-7210: a driver setting overrode an explicit negative power-management result.'
+}
+
+Write-Host 'WOL observation tests passed for primary queries and the read-only driver fallback.' -ForegroundColor Green

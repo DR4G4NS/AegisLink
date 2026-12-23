@@ -127,11 +127,12 @@ class RelayDeviceEventHub(
                     nextLeaseRenewalAtNanos = nowNanos + SUBSCRIBER_LEASE_RENEW_INTERVAL_NANOS
                 }
                 val invalidation = messageBus.deviceInvalidation(relayDeviceId)
-                if (invalidation?.id != subscription.invalidationIdAtJoin) {
+                // Expiry of the marker present at join is not a new invalidation.
+                if (invalidation != null && invalidation.id != subscription.invalidationIdAtJoin) {
                     socket.close(
                         CloseReason(
                             CloseReason.Codes.VIOLATED_POLICY,
-                            invalidation?.reason?.take(MAX_INVALIDATION_REASON_CHARS) ?: DEVICE_INVALIDATED_CLOSE,
+                            invalidation.reason.take(MAX_INVALIDATION_REASON_CHARS),
                         ),
                     )
                     return

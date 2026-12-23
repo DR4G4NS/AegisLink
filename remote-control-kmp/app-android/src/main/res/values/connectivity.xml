@@ -1,0 +1,14 @@
+<resources>
+    <string name="direct_previous_kept">El PC no respondió en la nueva dirección. Conservamos la anterior.</string>
+    <string name="direct_auto">Conexión automática</string>
+    <string name="direct_auto_hint">Aegis prueba primero la red local y usa la dirección remota si hace falta. Con Tailscale puedes conectar fuera de casa sin configurar un relay.</string>
+    <string name="direct_encrypted">Cifrado obligatorio · Identidad vinculada por QR</string>
+    <string name="tailscale_prefer">Preferir Tailscale</string>
+    <string name="tailscale_preferred_hint">Las nuevas conexiones probarán Tailscale primero. Si no está disponible, Aegis probará la red local.</string>
+    <string name="tailscale_test">Probar Tailscale</string>
+    <string name="tailscale_open">Abrir Tailscale</string>
+    <string name="tailscale_missing">Instala Tailscale para abrirlo.</string>
+    <string name="relay_transport_help">Usa la misma URL HTTPS que en el PC. El relay es opcional con Tailscale.</string>
+    <string name="relay_invalid_url">Usa una URL HTTPS sin credenciales ni parámetros.</string>
+    <string name="wake_setup_help">Para encender el PC desde la red local, revisa Wake-on-LAN en Ajustes del PC y autoriza este teléfono en Dispositivos.</string>
+</resources>

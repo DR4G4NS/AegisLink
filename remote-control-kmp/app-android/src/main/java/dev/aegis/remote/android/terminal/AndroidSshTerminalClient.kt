@@ -14,6 +14,7 @@ import dev.aegis.remote.core.terminal.TerminalExit
 import dev.aegis.remote.core.terminal.TerminalInput
 import dev.aegis.remote.core.terminal.TerminalOutput
 import dev.aegis.remote.core.terminal.TerminalOutputStream
+import dev.aegis.remote.core.terminal.TerminalPtySize
 import dev.aegis.remote.core.terminal.TerminalSession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,9 @@ import java.util.concurrent.atomic.AtomicReference
 class AndroidSshTerminalClient(
     private val credentialStore: SecureCredentialStore,
 ) : SshTerminalClient {
+    @Volatile
+    internal var initialSize = TerminalPtySize(DEFAULT_COLUMNS, DEFAULT_ROWS)
+
     override suspend fun connect(
         profile: DeviceProfile,
         routeHost: String,
@@ -62,6 +66,8 @@ class AndroidSshTerminalClient(
             try {
                 try {
                     ssh.connect(routeHost, profile.sshPort)
+                    // Interactive keys and shell setup use small, latency-sensitive writes.
+                    ssh.socket.tcpNoDelay = true
                 } catch (error: Throwable) {
                     throw sshOperationFailure("connect-terminal", "transport-connect", error, pinned.observation)
                 }
@@ -78,15 +84,16 @@ class AndroidSshTerminalClient(
                     } catch (error: Throwable) {
                         throw sshOperationFailure("connect-terminal", "shell", error, pinned.observation)
                     }
+                val size = initialSize
                 val shell =
                     try {
-                        session.allocatePTY(DEFAULT_TERM, DEFAULT_COLUMNS, DEFAULT_ROWS, 0, 0, emptyMap())
+                        session.allocatePTY(DEFAULT_TERM, size.columns, size.rows, 0, 0, emptyMap())
                         session.startShell()
                     } catch (error: Throwable) {
                         runCatching { session.close() }
                         throw sshOperationFailure("connect-terminal", "pty", error, pinned.observation)
                     }
-                AndroidSshTerminalSession(ssh, session, shell)
+                AndroidSshTerminalSession(ssh, session, shell, size)
             } catch (error: Throwable) {
                 runCatching { ssh.disconnect() }
                 runCatching { ssh.close() }
@@ -105,6 +112,7 @@ private class AndroidSshTerminalSession(
     private val ssh: SSHClient,
     private val session: Session,
     private val shell: Session.Shell,
+    initialSize: TerminalPtySize,
 ) : TerminalSession {
     private val closed = AtomicBoolean(false)
     private val clientCloseRequested = AtomicBoolean(false)
@@ -114,7 +122,7 @@ private class AndroidSshTerminalSession(
     private val exit = CompletableDeferred<TerminalExit>()
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val outputWriteLock = Any()
-    private val terminalQueryResponder = VtTerminalQueryResponder()
+    private val terminalQueryResponder = VtTerminalQueryResponder(initialSize.columns, initialSize.rows)
 
     init {
         sessionScope.launch {

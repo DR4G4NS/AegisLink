@@ -9,7 +9,7 @@ The product baseline is an algorithm-tagged P-256 identity. Android uses
 Android Keystore after a real operation probe. Windows stores a persistent
 software P-256 key wrapped by DPAPI and reports that storage level honestly.
 
-The primary enrollment path is signed QR payload v3:
+Android adds new computers through signed QR pairing (payload v3).
 
 1. Windows creates a short-lived, one-use capability and signs the canonical
    payload.

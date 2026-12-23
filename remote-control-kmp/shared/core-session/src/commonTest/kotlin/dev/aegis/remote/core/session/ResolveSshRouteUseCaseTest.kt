@@ -10,14 +10,93 @@ import dev.aegis.remote.core.model.HostAddress
 import dev.aegis.remote.core.model.RelayDeviceId
 import dev.aegis.remote.core.model.RouteDiagnostics
 import dev.aegis.remote.core.model.RouteHealth
+import dev.aegis.remote.core.routing.BasicConnectionRouteManager
 import dev.aegis.remote.core.routing.ConnectionRouteManager
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ResolveSshRouteUseCaseTest {
+    @Test
+    fun preferredSshRouteWinsIfItAnswersDuringTheGracePeriod() =
+        runTest {
+            for (preferVpn in listOf(false, true)) {
+                val start = testScheduler.currentTime
+                val plan = timedSshRoute(preferVpn, preferredDelay = 145L, fallbackDelay = 20L)
+                assertEquals(if (preferVpn) ConnectionRouteType.Vpn else ConnectionRouteType.Lan, plan.route.type)
+                assertEquals(145L, testScheduler.currentTime - start)
+            }
+        }
+
+    @Test
+    fun slowPreferredSshProbeIsCancelledAfterTheGracePeriod() =
+        runTest {
+            for (preferVpn in listOf(false, true)) {
+                val start = testScheduler.currentTime
+                val plan = timedSshRoute(preferVpn, preferredDelay = 1_200L, fallbackDelay = 40L)
+                assertEquals(if (preferVpn) HostAddress("192.168.1.10", 2222) else HostAddress("100.64.0.10", 2200), plan.host)
+                assertEquals(190L, testScheduler.currentTime - start)
+            }
+        }
+
+    @Test
+    fun reachablePreferredSshRouteDoesNotWaitForTheOtherSocket() =
+        runTest {
+            val plan = timedSshRoute(preferVpn = true, preferredDelay = 40L, fallbackDelay = 1_200L)
+            assertIs<ConnectionRoute.VpnRoute>(plan.route)
+            assertEquals(40L, testScheduler.currentTime)
+        }
+
+    @Test
+    fun failedPreferredSshProbeUsesFallbackWithoutAnExtraWait() =
+        runTest {
+            val plan = timedSshRoute(preferVpn = false, preferredDelay = 70L, fallbackDelay = 40L, preferredAvailable = false)
+            assertIs<ConnectionRoute.VpnRoute>(plan.route)
+            assertEquals(70L, testScheduler.currentTime)
+        }
+
+    @Test
+    fun earlyFailureDoesNotShortenTheTimeoutForTheOnlyReachableSshRoute() =
+        runTest {
+            val plan = timedSshRoute(preferVpn = false, preferredDelay = 30L, fallbackDelay = 900L, preferredAvailable = false)
+            assertIs<ConnectionRoute.VpnRoute>(plan.route)
+            assertEquals(900L, testScheduler.currentTime)
+        }
+
+    @Test
+    fun rejectsSshWhenBothProbesFail() =
+        runTest {
+            assertFailsWith<ResolveSshRouteException> {
+                timedSshRoute(true, 300L, 70L, preferredAvailable = false, fallbackAvailable = false)
+            }
+            assertEquals(300L, testScheduler.currentTime)
+        }
+
+    private suspend fun timedSshRoute(
+        preferVpn: Boolean,
+        preferredDelay: Long,
+        fallbackDelay: Long,
+        preferredAvailable: Boolean = true,
+        fallbackAvailable: Boolean = true,
+    ): SshRoutePlan {
+        val manager =
+            BasicConnectionRouteManager(
+                healthChecker = { route ->
+                    val preferred = (route is ConnectionRoute.VpnRoute) == preferVpn
+                    delay(if (preferred) preferredDelay else fallbackDelay)
+                    RouteHealth(route.type, available = if (preferred) preferredAvailable else fallbackAvailable)
+                },
+                clock = { 0L },
+                preferVpn = { preferVpn },
+            )
+        return ResolveSshRouteUseCase(manager)(profile(vpnHost = HostAddress("100.64.0.10", 48291)).copy(remoteSshPort = 2200))
+    }
+
     @Test
     fun prefersLanOverVpnWhenBothAreAvailable() =
         runTest {
@@ -34,6 +113,27 @@ class ResolveSshRouteUseCaseTest {
 
             assertIs<ConnectionRoute.LanRoute>(plan.route)
             assertEquals(HostAddress("192.168.1.10", 2222), plan.host)
+        }
+
+    @Test
+    fun explicitVpnPreferenceUsesRemoteSshPortThenFallsBackToLan() =
+        runTest {
+            val pc = profile(vpnHost = HostAddress("100.64.0.10", 48291)).copy(remoteSshPort = 2200, relayDeviceId = RelayDeviceId("relay"))
+            var vpnAvailable = true
+            val manager =
+                BasicConnectionRouteManager(
+                    healthChecker = { RouteHealth(it.type, available = vpnAvailable || it is ConnectionRoute.LanRoute) },
+                    clock = { 100L },
+                    preferVpn = { it.id == pc.id },
+                )
+            val resolve = ResolveSshRouteUseCase(manager)
+            val vpn = resolve(pc)
+            assertIs<ConnectionRoute.VpnRoute>(vpn.route)
+            assertEquals(HostAddress("100.64.0.10", 2200), vpn.host)
+            vpnAvailable = false
+            val lan = resolve(pc)
+            assertIs<ConnectionRoute.LanRoute>(lan.route)
+            assertEquals(HostAddress("192.168.1.10", 2222), lan.host)
         }
 
     @Test

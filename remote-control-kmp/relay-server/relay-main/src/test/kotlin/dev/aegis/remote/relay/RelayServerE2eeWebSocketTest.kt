@@ -14,12 +14,71 @@ import io.ktor.websocket.send
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class RelayServerE2eeWebSocketTest {
+    @Test
+    fun liveSocketsSurviveOldMarkerExpiryButCloseOnNewDeviceInvalidation() =
+        testApplication {
+            val now = AtomicLong(10_000L)
+            val bus = InMemoryRelayRuntimeMessageBus(now::get)
+            val registry = RelayIdentityTestFixtures.registry(clock = now::get, tokenTtlMillis = 3_600_000L)
+            val source = RelayIdentityTestFixtures.register(registry, RelayIdentityTestFixtures.p256Identity(), now.get())
+            val target = RelayIdentityTestFixtures.register(registry, RelayIdentityTestFixtures.identity(), now.get())
+            val device = source.relayDeviceId
+            val sessionId = assertNotNull(registry.createSession(device, target.relayDeviceId)).session.sessionId
+            assertNotNull(registry.decideSession(sessionId, target.relayDeviceId, true))
+            bus.invalidateDevice(device, TOKEN_ROTATED_CLOSE, 120_000L)
+            // Join just before expiry so the 15-second participant leases stay valid.
+            now.addAndGet(119_900L)
+            application {
+                relayServerModule(
+                    registry = registry,
+                    turnCredentialIssuer = null,
+                    identityPolicy = RelayIdentityTestFixtures.policy,
+                    runtimeConfig = RelayServerRuntimeConfig(messageBus = bus, clock = now::get),
+                )
+            }
+            val ws = createClient { install(WebSockets) }
+            try {
+                val events =
+                    ws.webSocketSession {
+                        url("/devices/${device.value}/events")
+                        header(HttpHeaders.Authorization, "Bearer ${source.authToken}")
+                    }
+                val signaling =
+                    ws.webSocketSession {
+                        url("/signaling/${sessionId.value}/${device.value}")
+                        header(HttpHeaders.Authorization, "Bearer ${source.authToken}")
+                    }
+
+                suspend fun verifyDelivery(payload: String) {
+                    assertTrue(bus.enqueueDeviceEvent(device, payload, 5_000L, 1))
+                    assertTrue(bus.enqueueSessionFrame(sessionId, device, payload, 5_000L, 1))
+                    for (socket in listOf(events, signaling)) {
+                        val frame = withTimeout(3_000L) { socket.incoming.receive() as Frame.Text }
+                        assertEquals(payload, frame.readText())
+                    }
+                }
+                verifyDelivery("before-expiry")
+                now.addAndGet(100L)
+                verifyDelivery("after-expiry")
+
+                bus.invalidateDevice(device, TOKEN_ROTATED_CLOSE, 120_000L)
+                for (socket in listOf(events, signaling)) {
+                    val reason = assertNotNull(withTimeout(3_000L) { socket.closeReason.await() })
+                    assertEquals(1008.toShort(), reason.code)
+                    assertEquals(TOKEN_ROTATED_CLOSE, reason.message)
+                }
+            } finally {
+                ws.close()
+            }
+        }
+
     @Test
     fun relaysOpaqueCiphertextButRejectsPlaintextAndSpoofedMetadata() =
         testApplication {

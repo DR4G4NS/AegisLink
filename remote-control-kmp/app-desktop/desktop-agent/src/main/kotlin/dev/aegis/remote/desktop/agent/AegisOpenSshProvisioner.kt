@@ -109,6 +109,16 @@ fun interface OpenSshCommandRunner {
 }
 
 class ProcessOpenSshCommandRunner : OpenSshCommandRunner {
+    internal fun prepareEnvironment(child: ProcessBuilder) {
+        val shell = Path.of(child.command().first())
+        if (!shell.isAbsolute || !shell.fileName.toString().equals("powershell.exe", ignoreCase = true)) return
+        // A PowerShell 7 launch can hide Windows PowerShell's built-in Get-FileHash.
+        // Use only the modules beside the selected system shell, scoped to this child.
+        val environment = child.environment()
+        environment.keys.removeIf { it.equals("PSModulePath", ignoreCase = true) }
+        environment["PSModulePath"] = shell.resolveSibling("Modules").toString()
+    }
+
     override suspend fun run(
         command: List<String>,
         timeoutMillis: Long,
@@ -116,7 +126,7 @@ class ProcessOpenSshCommandRunner : OpenSshCommandRunner {
         withContext(Dispatchers.IO) {
             require(command.isNotEmpty()) { "Command must not be empty" }
             require(timeoutMillis > 0) { "Timeout must be positive" }
-            val process = ProcessBuilder(command).start()
+            val process = ProcessBuilder(command).also(::prepareEnvironment).start()
             val readers = Executors.newFixedThreadPool(2)
             try {
                 val stdout = readers.submit<String> { process.inputStream.bufferedReader().use { it.readText() } }
@@ -248,13 +258,17 @@ class WindowsAegisOpenSshProvisioner(
         ).also { cachedInspectState = it }
     }
 
-    override suspend fun inspect(): AegisOpenSshState =
-        invokeScript(
-            scriptName = INSPECT_SCRIPT,
-            operation = AegisOpenSshOperation.Inspect,
-            stage = "inspect-managed-instance",
-            deserializer = AegisOpenSshState.serializer(),
-        ).also { cachedInspectState = it }
+    override suspend fun inspect(): AegisOpenSshState {
+        val state =
+            invokeScript(
+                scriptName = INSPECT_SCRIPT,
+                operation = AegisOpenSshOperation.Inspect,
+                stage = "inspect-managed-instance",
+                deserializer = AegisOpenSshState.serializer(),
+            )
+        val adapters = withContext(Dispatchers.IO) { state.wakeOnLanConfigs.withWindowsWakeStatus() }
+        return state.copy(wakeOnLanConfigs = adapters).also { cachedInspectState = it }
+    }
 
     override suspend fun enrollAuthorizedKey(
         publicKey: String,

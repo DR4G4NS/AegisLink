@@ -28,6 +28,8 @@ import dev.onvoid.webrtc.RTCSessionDescription
 import dev.onvoid.webrtc.RTCSignalingState
 import dev.onvoid.webrtc.SetSessionDescriptionObserver
 import dev.onvoid.webrtc.media.MediaStream
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,6 +45,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -64,7 +67,10 @@ class DesktopNativeDataChannelBoundaryIntegrationTest {
             val receivedProperties = CopyOnWriteArrayList<String>()
             val rejectedLabels = CopyOnWriteArrayList<String>()
             val handled = CopyOnWriteArrayList<ProtocolMessage>()
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            // Closing the transport with a cause terminates its collector. Observe it in this test.
+            val collectorFailure = CompletableDeferred<Throwable>()
+            val onFailure = CoroutineExceptionHandler { _, error -> collectorFailure.complete(error) }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + onFailure)
             val protectedTransport = AtomicReference<DesktopWebRtcDataChannelTextTransport>()
 
             lateinit var sender: RTCPeerConnection
@@ -146,9 +152,13 @@ class DesktopNativeDataChannelBoundaryIntegrationTest {
             )
             control.sendProtocolText("x".repeat(MAX_PROTOCOL_TEXT_PAYLOAD_BYTES + 1))
 
-            withTimeout(5_000) {
-                while (control.state != RTCDataChannelState.CLOSED) delay(25)
-            }
+            val rejection =
+                withTimeout(5_000) {
+                    while (control.state != RTCDataChannelState.CLOSED) delay(25)
+                    collectorFailure.await()
+                }
+            assertIs<IllegalArgumentException>(rejection)
+            assertEquals("WebRTC DataChannel payload exceeds the protocol byte limit", rejection.message)
             assertEquals(emptyList(), handled)
 
             receiverDataChannels.seal()

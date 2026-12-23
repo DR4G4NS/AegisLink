@@ -73,7 +73,7 @@ object DesktopAgentFactory {
                     openSshProvisioner = openSshProvisioner,
                     clock = { System.currentTimeMillis() },
                     localProtocolAuthenticator = LocalProtocolAuthenticator(),
-                    relayReconnectionPolicy = BoundedDesktopRelayReconnectPolicy(),
+                    relayReconnectionPolicy = BoundedDesktopRelayReconnectPolicy(offlineProbeMillis = 60_000L),
                     scope = serviceScope(),
                 ),
         )

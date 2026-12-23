@@ -3,7 +3,9 @@ package dev.aegis.remote.android.routing
 import dev.aegis.remote.core.model.NatTraversalState
 import dev.aegis.remote.core.nat.ConnectivityCheckResult
 import dev.aegis.remote.core.nat.StunProbe
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -27,7 +29,8 @@ class UdpStunProbe(
 
             val failures = mutableListOf<String>()
             for (endpoint in endpoints) {
-                val result = runCatching { probe(endpoint) }
+                ensureActive()
+                val result = runCatching { probe(endpoint) }.onFailure { if (it is CancellationException) throw it }
                 if (result.getOrDefault(false)) {
                     return@withContext ConnectivityCheckResult(
                         state = NatTraversalState.DirectPossible,
@@ -44,7 +47,7 @@ class UdpStunProbe(
             )
         }
 
-    private fun probe(endpoint: InetSocketAddress): Boolean {
+    private suspend fun probe(endpoint: InetSocketAddress): Boolean {
         val transactionId = ByteArray(TransactionIdSize).also(random::nextBytes)
         val request = ByteArray(HeaderSize)
         request[0] = BindingRequestType0
@@ -60,7 +63,7 @@ class UdpStunProbe(
             socket.send(DatagramPacket(request, request.size, endpoint))
             val response = ByteArray(512)
             val packet = DatagramPacket(response, response.size)
-            socket.receive(packet)
+            socket.cancellableProbe { socket.receive(packet) }
             return isBindingSuccessResponse(response, packet.length, transactionId)
         }
     }

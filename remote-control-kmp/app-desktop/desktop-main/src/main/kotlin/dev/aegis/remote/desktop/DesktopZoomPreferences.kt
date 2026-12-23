@@ -55,7 +55,7 @@ internal class DesktopZoomPreferences(
             val scale = clampZoomPercent(percent) / 100f
             return Density(
                 density = baseDensity.density * scale,
-                fontScale = baseDensity.fontScale * scale,
+                fontScale = baseDensity.fontScale,
             )
         }
     }

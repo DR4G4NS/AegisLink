@@ -1,0 +1,10 @@
+<resources>
+    <string name="terminal_follow">Jump to latest output</string>
+    <string name="terminal_keyboard">Show keyboard</string>
+    <string name="sftp_root_label">Home</string>
+    <string name="sftp_next_download">Save next</string>
+    <string name="sftp_retry">Reconnect</string>
+    <string name="sftp_cancelling">Cancelling transfer…</string>
+    <string name="sftp_cancelled">Transfer cancelled. The session was closed.</string>
+    <string name="sftp_check_transfer">Session closed. Reconnect and check whether the file was saved.</string>
+</resources>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ssh_check_ready">Access verified in %1$d ms.</string>
+    <string name="ssh_check_running">Checking access…</string>
+    <string name="ssh_check_retry">%1$s Tap to retry.</string>
+    <string name="ssh_check_changed">The SSH host key changed. Verify the PC identity before pairing again.</string>
+    <string name="ssh_check_auth">The PC rejected this phone’s key. Check its SSH access on the PC.</string>
+    <string name="ssh_check_route">SSH is unreachable. Check the network and keep Aegis open on the PC.</string>
+    <string name="ssh_check_negotiation">Could not start a secure SSH session. Check OpenSSH on the PC.</string>
+    <string name="ssh_check_timeout">SSH timed out. Check the network connection on your PC.</string>
+    <string name="ssh_check_shell">The terminal check failed. Check the PC shell settings.</string>
+    <string name="ssh_check_files">Could not open the home folder. Check SFTP and folder permissions on the PC.</string>
+    <string name="ssh_check_unavailable">Keep Aegis open and check that your PC allows access.</string>
+</resources>

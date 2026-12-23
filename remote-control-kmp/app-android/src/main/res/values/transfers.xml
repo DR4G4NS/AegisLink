@@ -1,0 +1,10 @@
+<resources>
+    <string name="terminal_follow">Ir a la salida más reciente</string>
+    <string name="terminal_keyboard">Mostrar teclado</string>
+    <string name="sftp_root_label">Inicio</string>
+    <string name="sftp_next_download">Guardar siguiente</string>
+    <string name="sftp_retry">Reconectar</string>
+    <string name="sftp_cancelling">Cancelando la transferencia…</string>
+    <string name="sftp_cancelled">Transferencia cancelada. Se cerró la sesión.</string>
+    <string name="sftp_check_transfer">Se cerró la sesión. Reconecta y comprueba si el archivo se guardó.</string>
+</resources>

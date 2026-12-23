@@ -147,6 +147,7 @@ internal class AegisAndroidAppGraph(
                             clock = { System.currentTimeMillis() },
                         ),
                     clock = { System.currentTimeMillis() },
+                    preferVpn = { profile -> prefersTailscale(application, profile) },
                 )
             },
         )

@@ -14,7 +14,7 @@ this page is not a substitute for their release evidence.
 | Ktor | 3.0.3 | Local HTTPS, relay HTTP/WebSocket client/server, and signaling transport |
 | Bouncy Castle provider / PKIX | 1.78.1 | Mature cryptographic/provider and local certificate primitives; protocol policy remains in Aegis adapters |
 | Android WebRTC SDK | 144.7559.09 | Android native peer connection, decoder, renderer, and DataChannels |
-| webrtc-java | 0.14.0 | Windows native peer connection, Desktop Duplication source, encoder, and DataChannels |
+| webrtc-java | 0.17.0 | Windows native peer connection, Desktop Duplication source, encoder, and DataChannels |
 | SSHJ | 0.37.0 | Android SSH terminal and SFTP protocol implementation behind pinning/policy adapters |
 | SQLDelight | 2.0.2 | Android profile persistence and verified migrations |
 | JNA | 5.16.0 | Windows `SendInput`, DPAPI, and other bounded native API bridges |

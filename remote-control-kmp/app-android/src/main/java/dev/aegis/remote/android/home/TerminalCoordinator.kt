@@ -1,20 +1,26 @@
 package dev.aegis.remote.android.home
 
+import android.content.res.Resources
+import dev.aegis.remote.android.R
 import dev.aegis.remote.android.security.AndroidRemoteOperationException
+import dev.aegis.remote.android.terminal.AndroidSshTerminalClient
 import dev.aegis.remote.core.model.ConnectionRouteType
 import dev.aegis.remote.core.model.DeviceProfile
 import dev.aegis.remote.core.model.DeviceProfileId
 import dev.aegis.remote.core.session.ExponentialBackoffReconnectionManager
 import dev.aegis.remote.core.session.SshRoutePlan
 import dev.aegis.remote.core.terminal.SshTerminalClient
+import dev.aegis.remote.core.terminal.TerminalFrame
 import dev.aegis.remote.core.terminal.TerminalInput
 import dev.aegis.remote.core.terminal.TerminalKeyStroke
+import dev.aegis.remote.core.terminal.TerminalPtySize
 import dev.aegis.remote.core.terminal.TerminalSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -22,6 +28,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 internal class TerminalCoordinator(
+    private val strings: () -> Resources,
     private val state: StateFlow<AndroidHomeUiState>,
     private val scope: CoroutineScope,
     private val cleanupScope: CoroutineScope,
@@ -36,9 +43,8 @@ internal class TerminalCoordinator(
     private val terminalInputMutex = Mutex()
     private var activeTerminalSession: TerminalSession? = null
     private var terminalConnectionJob: Job? = null
-    private var terminalOutputJob: Job? = null
     private var terminalResizeJob: Job? = null
-    private var terminalGeneration: Long = 0
+    private var terminalGeneration = 0L
 
     val hasActiveSession: Boolean
         get() = activeTerminalSession != null
@@ -47,550 +53,233 @@ internal class TerminalCoordinator(
         val current = state.value
         val profile = current.profiles.firstOrNull { it.id == current.selectedProfileId } ?: return
         if (!profile.permissions.terminal) {
-            updateState { it.copy(errorMessage = "SSH terminal access is not permitted for this profile.") }
+            updateState { it.copy(errorMessage = strings().getString(R.string.status_ssh_forbidden)) }
             return
         }
-        val generation = ++terminalGeneration
-        terminalConnectionJob?.cancel()
-        terminalOutputJob?.cancel()
-        terminalResizeJob?.cancel()
-        val previousSession = activeTerminalSession.also { activeTerminalSession = null }
-        previousSession?.let { stale ->
-            cleanupScope.launch { runCatching { stale.close() } }
-        }
+        // Starting from idle must not initialize other coordinators or stop an unrelated service.
+        stopSession(notifyIdle = terminalConnectionJob != null || hasActiveSession)
+        val generation = terminalGeneration
         updateState {
             it.copy(
                 screen = AndroidHomeScreenMode.Terminal,
-                terminal = TerminalUiState(connecting = true, connected = false, output = "Resolving SSH route...\n"),
+                terminal = TerminalUiState(connecting = true, connectionEpoch = generation),
                 errorMessage = null,
             )
         }
-        terminalConnectionJob =
-            scope.launch {
-                var pendingSession: TerminalSession? = null
-                try {
-                    runCatching {
-                        val route = resolveRoute(profile)
-                        val routeProfile = profile.withSshRoutePort(route)
-                        val session = connectTerminalWithRetry(routeProfile, route)
-                        pendingSession = session
-                        if (isCurrentTerminalSession(generation, profile.id)) {
-                            activeTerminalSession = session
-                            pendingSession = null
-                            onProfileConnected(profile.id, route.route.type)
-                            onSessionStarted()
-                            updateState {
-                                it.copy(terminal = it.terminal.copy(connecting = false, connected = true, output = it.terminal.output + "Connected.\n"))
-                            }
-                            terminalOutputJob?.cancel()
-                            terminalOutputJob = launchTerminalOutputLoop(profile, route, session)
-                        } else {
-                            session.close()
-                        }
-                    }.onFailure { error ->
-                        pendingSession?.let { runCatching { it.close() } }
-                        if (error is CancellationException) throw error
-                        if (generation == terminalGeneration &&
-                            state.value.screen == AndroidHomeScreenMode.Terminal
-                        ) {
-                            updateState {
-                                it.copy(
-                                    terminal =
-                                        it.terminal.copy(
-                                            connecting = false,
-                                            connected = false,
-                                            output =
-                                                it.terminal.output + "Failed: ${error.message}\n",
-                                        ),
-                                    errorMessage = error.message,
-                                )
-                            }
-                        }
-                    }
-                } finally {
-                    if (generation == terminalGeneration) {
-                        terminalConnectionJob = null
-                    }
-                }
-            }
+        terminalConnectionJob = scope.launch { runSession(profile, generation) }
     }
 
-    fun resize() {
-        val session = activeTerminalSession
-        if (session == null) {
-            updateState {
-                it.copy(terminal = it.terminal.copy(output = it.terminal.output + "No active SSH terminal to resize.\n"))
-            }
-            return
-        }
-        val terminal = state.value.terminal
-        val columns = terminal.columns.toIntOrNull()
-        val rows = terminal.rows.toIntOrNull()
-        if (!isValidPtySize(columns, rows)) {
-            updateState {
-                it.copy(terminal = it.terminal.copy(output = it.terminal.output + "PTY size must be 20-300 columns and 5-120 rows.\n"))
-            }
-            return
-        }
-        val ptyColumns = checkNotNull(columns)
-        val ptyRows = checkNotNull(rows)
-        updateState { it.copy(terminal = it.terminal.copy(resizing = true)) }
-        scope.launch {
-            runCatching { session.resize(ptyColumns, ptyRows) }
-                .onSuccess {
-                    updateState {
-                        it.copy(
-                            terminal =
-                                it.terminal.copy(
-                                    resizing = false,
-                                    output = it.terminal.output + "PTY resized to ${ptyColumns}x$ptyRows.\n",
-                                ),
-                        )
-                    }
-                }.onFailure { error ->
-                    if (error is CancellationException) throw error
-                    updateState {
-                        it.copy(
-                            terminal =
-                                it.terminal.copy(
-                                    resizing = false,
-                                    output = it.terminal.output + "PTY resize failed: ${error.message ?: error::class.simpleName}\n",
-                                ),
-                        )
-                    }
-                }
-        }
-    }
-
-    fun autoResize(
-        columns: Int,
-        rows: Int,
+    private suspend fun runSession(
+        profile: DeviceProfile,
+        generation: Long,
     ) {
-        val session = activeTerminalSession ?: return
-        val generation = terminalGeneration
-        val terminal = state.value.terminal
-        if (!terminal.acceptsAutoResize(columns, rows)) return
+        var attempt = 0
+        while (isCurrent(generation, profile.id)) {
+            val result =
+                runCatching {
+                    // Re-evaluate both the route and authorization after a network change.
+                    val route = resolveRoute(profile)
+                    currentCoroutineContext().ensureActive()
+                    val remote = terminalClient.connect(profile.copy(sshPort = route.host.port ?: profile.sshPort), route.host.host)
+                    try {
+                        currentCoroutineContext().ensureActive()
+                        if (!isCurrent(generation, profile.id)) return
+                        onProfileConnected(profile.id, route.route.type)
+                        currentCoroutineContext().ensureActive()
+                        if (!isCurrent(generation, profile.id)) return
+                        activeTerminalSession = remote
+                        onSessionStarted()
+                        markConnected()
+                        remote.output
+                            .terminalFrames(
+                                columns = { (terminalClient as? AndroidSshTerminalClient)?.initialSize?.columns ?: 80 },
+                                clearEpoch = { state.value.terminal.clearEpoch },
+                            ).collect { painted ->
+                                attempt = 0
+                                updateState {
+                                    if (activeTerminalSession !== remote || it.terminal.clearEpoch != painted.epoch) return@updateState it
+                                    it.copy(terminal = it.terminal.copy(frame = painted.frame))
+                                }
+                            }
+                        remote.awaitExit()
+                    } finally {
+                        if (activeTerminalSession === remote) {
+                            activeTerminalSession = null
+                            terminalResizeJob?.cancel()
+                        }
+                        cleanupScope.launch { runCatching { remote.close() } }
+                    }
+                }
+            currentCoroutineContext().ensureActive()
+            if (!isCurrent(generation, profile.id)) return
+            val error = result.exceptionOrNull()
+            if (error is CancellationException) throw error
+            val exit = result.getOrNull()
+            if (exit != null && !exit.transportFailure) {
+                finish(terminalExitLabel(exit))
+                return
+            }
+            if (!scheduleRetry(error, attempt++)) return
+        }
+    }
 
+    private fun markConnected() {
         updateState {
             it.copy(
-                terminal =
-                    it.terminal.copy(
-                        columns = columns.toString(),
-                        rows = rows.toString(),
-                        resizing = true,
-                    ),
+                terminal = TerminalUiState(connected = true, connectionEpoch = it.terminal.connectionEpoch + 1),
+                errorMessage = null,
             )
         }
-        terminalResizeJob?.cancel()
-        terminalResizeJob =
-            scope.launch {
-                delay(AUTO_RESIZE_DEBOUNCE_MILLIS)
-                if (!isCurrentResize(session, generation)) return@launch
-                runCatching { session.resize(columns, rows) }
-                    .onSuccess {
-                        if (isCurrentResize(session, generation)) {
-                            updateState { it.copy(terminal = it.terminal.copy(resizing = false)) }
-                        }
-                    }.onFailure { error ->
-                        if (error is CancellationException) throw error
-                        if (isCurrentResize(session, generation)) {
-                            updateState { it.copy(terminal = it.terminal.copy(resizing = false)) }
-                        }
-                    }
-            }
     }
 
-    private fun isCurrentResize(
-        session: TerminalSession,
-        generation: Long,
-    ): Boolean = activeTerminalSession === session && terminalGeneration == generation
-
-    private fun launchTerminalOutputLoop(
-        profile: DeviceProfile,
-        route: SshRoutePlan,
-        initialSession: TerminalSession,
-    ): Job =
-        scope.launch {
-            var activeSession = initialSession
-            var activeRoute = route
-            var reconnectAttempt = 0
-            while (true) {
-                val exitResult =
-                    runCatching {
-                        activeSession.output.collect { output ->
-                            reconnectAttempt = 0
-                            val text = output.bytes.toString(Charsets.UTF_8)
-                            updateState {
-                                it.copy(terminal = it.terminal.copy(output = (it.terminal.output + text).takeLast(TERMINAL_OUTPUT_LIMIT)))
-                            }
-                        }
-                        activeSession.awaitExit()
-                    }
-                if (exitResult.isSuccess) {
-                    val exit = checkNotNull(exitResult.getOrNull())
-                    if (!exit.transportFailure) {
-                        if (activeTerminalSession === activeSession) activeTerminalSession = null
-                        onSessionIdle()
-                        val exitLabel = terminalExitLabel(exit)
-                        updateState {
-                            it.copy(
-                                terminal =
-                                    it.terminal.copy(
-                                        connecting = false,
-                                        connected = false,
-                                        output = (it.terminal.output + "\n$exitLabel\n").takeLast(TERMINAL_OUTPUT_LIMIT),
-                                    ),
-                            )
-                        }
-                        return@launch
-                    }
-                }
-                val error =
-                    exitResult.exceptionOrNull()
-                        ?: IllegalStateException(checkNotNull(exitResult.getOrNull()).errorMessage ?: "SSH transport ended unexpectedly")
-                if (error is CancellationException) throw error
-                if (activeTerminalSession !== activeSession) return@launch
-                when (val recovery = recoverTerminalSession(profile, activeRoute, error, reconnectAttempt)) {
-                    TerminalRecovery.Stop -> {
-                        return@launch
-                    }
-
-                    is TerminalRecovery.Retry -> {
-                        reconnectAttempt = recovery.attempt
-                    }
-
-                    is TerminalRecovery.Reconnected -> {
-                        terminalResizeJob?.cancel()
-                        activeTerminalSession = recovery.session
-                        activeSession = recovery.session
-                        activeRoute = recovery.route
-                        reconnectAttempt = 0
-                        updateState {
-                            it.copy(
-                                terminal =
-                                    it.terminal.copy(
-                                        connecting = false,
-                                        connected = true,
-                                        output = it.terminal.output + "Reconnected.\n",
-                                    ),
-                                errorMessage = null,
-                            )
-                        }
-                    }
-                }
-            }
+    private suspend fun scheduleRetry(
+        error: Throwable?,
+        attempt: Int,
+    ): Boolean {
+        val blocked = (error as? AndroidRemoteOperationException)?.failure?.retryable == false
+        if (blocked || !reconnectionManager.shouldRetry(attempt + 1, System.currentTimeMillis())) {
+            finish(strings().getString(if (blocked) R.string.console_blocked else R.string.console_unreachable))
+            return false
         }
-
-    private suspend fun recoverTerminalSession(
-        profile: DeviceProfile,
-        activeRoute: SshRoutePlan,
-        error: Throwable,
-        reconnectAttempt: Int,
-    ): TerminalRecovery {
-        runCatching { activeTerminalSession?.close() }
-            .onFailure { closeError -> if (closeError is CancellationException) throw closeError }
-        if (error.isNonRetryableRemoteFailure()) {
-            stopAfterTerminalFailure(error, "\nSSH session stopped: ${error.message}\n")
-            return TerminalRecovery.Stop
-        }
-        if (!reconnectionManager.shouldRetry(reconnectAttempt + 1, System.currentTimeMillis())) {
-            stopAfterTerminalFailure(
-                error,
-                "\nSSH session lost: ${error.message ?: error::class.simpleName}. Reconnection attempts exhausted.\n",
-            )
-            return TerminalRecovery.Stop
-        }
-        val delayMillis = reconnectionManager.nextDelayMillis(reconnectAttempt)
         updateState {
             it.copy(
                 terminal =
                     it.terminal.copy(
                         connecting = true,
                         connected = false,
-                        output =
-                            it.terminal.output +
-                                "\nSSH session lost: ${error.message ?: error::class.simpleName}. Reconnecting in ${delayMillis}ms...\n",
+                        resizing = false,
+                        notice = strings().getString(R.string.status_reconnecting),
                     ),
             )
         }
-        delay(delayMillis)
-        val nextRouteResult = runCatching { resolveRoute(profile) }
-        if (nextRouteResult.isFailure) {
-            return handleReconnectFailure(checkNotNull(nextRouteResult.exceptionOrNull()), reconnectAttempt)
-        }
-        val nextRoute = checkNotNull(nextRouteResult.getOrNull())
-        val nextProfile = profile.withSshRoutePort(nextRoute)
-        updateRouteMessage(activeRoute, nextRoute, nextProfile)
-        val nextSessionResult = runCatching { connectTerminalWithRetry(nextProfile, nextRoute) }
-        if (nextSessionResult.isFailure) {
-            return handleReconnectFailure(checkNotNull(nextSessionResult.exceptionOrNull()), reconnectAttempt)
-        }
-        return TerminalRecovery.Reconnected(checkNotNull(nextSessionResult.getOrNull()), nextRoute)
+        delay(reconnectionManager.nextDelayMillis(attempt))
+        return true
     }
 
-    private fun handleReconnectFailure(
-        error: Throwable,
-        reconnectAttempt: Int,
-    ): TerminalRecovery {
-        if (error is CancellationException) throw error
-        if (error.isNonRetryableRemoteFailure()) {
-            stopAfterTerminalFailure(error, "Reconnect blocked: ${error.message}\n")
-            return TerminalRecovery.Stop
-        }
+    private fun finish(message: String) {
+        onSessionIdle()
         updateState {
-            it.copy(
-                terminal =
-                    it.terminal.copy(
-                        connecting = false,
-                        connected = false,
-                        output =
-                            it.terminal.output +
-                                "Reconnect failed: ${error.message ?: error::class.simpleName}\n",
-                    ),
-            )
+            it.copy(terminal = it.terminal.copy(connected = false, connecting = false, resizing = false, notice = message))
         }
-        return TerminalRecovery.Retry(reconnectAttempt + 1)
     }
+
+    private fun isCurrent(
+        generation: Long,
+        profileId: DeviceProfileId,
+    ): Boolean = generation == terminalGeneration && state.value.screen == AndroidHomeScreenMode.Terminal && state.value.selectedProfileId == profileId
 
     private fun terminalExitLabel(exit: dev.aegis.remote.core.terminal.TerminalExit): String =
         when {
-            exit.closedByClient -> "SSH terminal closed locally."
-            exit.status != null -> "Remote shell exited with status ${exit.status}."
-            exit.signal != null -> "Remote shell exited after signal ${exit.signal}."
-            else -> "Remote shell exited."
+            exit.closedByClient -> strings().getString(R.string.status_ssh_closed)
+            exit.status != null -> strings().getString(R.string.status_ssh_exit_status, exit.status)
+            exit.signal != null -> strings().getString(R.string.status_ssh_exit_signal, exit.signal)
+            else -> strings().getString(R.string.status_ssh_exited)
         }
 
-    private fun updateRouteMessage(
-        previousRoute: SshRoutePlan,
-        nextRoute: SshRoutePlan,
-        nextProfile: DeviceProfile,
-    ) {
-        val message =
-            if (nextRoute.route.type != previousRoute.route.type || nextRoute.host != previousRoute.host) {
-                "Route changed to ${nextRoute.host.host}:${nextProfile.sshPort} (${nextRoute.route.description}).\n"
-            } else {
-                "Route still ${nextRoute.host.host}:${nextProfile.sshPort} (${nextRoute.route.description}).\n"
-            }
-        updateState { it.copy(terminal = it.terminal.copy(output = it.terminal.output + message)) }
+    fun resize() {
+        val terminal = state.value.terminal
+        val cols = terminal.columns.toIntOrNull() ?: return
+        val rows = terminal.rows.toIntOrNull() ?: return
+        resizeTo(cols, rows, immediate = true)
     }
 
-    private fun stopAfterTerminalFailure(
-        error: Throwable,
-        message: String,
+    fun autoResize(
+        columns: Int,
+        rows: Int,
     ) {
-        activeTerminalSession = null
-        onSessionIdle()
+        if (columns !in 20..300 || rows !in 5..120) return
+        (terminalClient as? AndroidSshTerminalClient)?.initialSize = TerminalPtySize(columns, rows)
+        val current = state.value.terminal
+        if (current.columns == columns.toString() && current.rows == rows.toString()) {
+            terminalResizeJob?.cancel()
+            return
+        }
+        resizeTo(columns, rows, immediate = false)
+    }
+
+    private fun resizeTo(
+        columns: Int,
+        rows: Int,
+        immediate: Boolean,
+    ) {
+        val session = activeTerminalSession ?: return
+        if (columns !in 20..300 || rows !in 5..120) return
+        terminalResizeJob?.cancel()
+        terminalResizeJob =
+            scope.launch {
+                if (!immediate) delay(120L)
+                if (activeTerminalSession !== session) return@launch
+                val result = runCatching { session.resize(columns, rows) }
+                currentCoroutineContext().ensureActive()
+                if (activeTerminalSession !== session) return@launch
+                updateState {
+                    val next =
+                        if (result.isSuccess) {
+                            it.terminal.copy(columns = columns.toString(), rows = rows.toString())
+                        } else {
+                            it.terminal.copy(notice = strings().getString(R.string.console_resize_failed))
+                        }
+                    it.copy(terminal = next)
+                }
+            }
+    }
+
+    fun clearOutput() {
         updateState {
-            it.copy(
-                terminal =
-                    it.terminal.copy(
-                        connecting = false,
-                        connected = false,
-                        output = it.terminal.output + message,
-                    ),
-                errorMessage = error.message,
-            )
+            it.copy(terminal = it.terminal.copy(frame = TerminalFrame(), clearEpoch = it.terminal.clearEpoch + 1))
         }
     }
-
-    private suspend fun connectTerminalWithRetry(
-        profile: DeviceProfile,
-        route: SshRoutePlan,
-    ): TerminalSession {
-        var attempt = 0
-        while (true) {
-            updateState {
-                it.copy(
-                    terminal =
-                        it.terminal.copy(
-                            output =
-                                it.terminal.output +
-                                    "Connecting via ${route.host.host}:${profile.sshPort} (${route.route.description}), attempt ${attempt + 1}...\n",
-                        ),
-                )
-            }
-            val connectionResult = runCatching { terminalClient.connect(profile, route.host.host) }
-            if (connectionResult.isSuccess) {
-                return checkNotNull(connectionResult.getOrNull())
-            }
-            val error = checkNotNull(connectionResult.exceptionOrNull())
-            val nextAttempt = attempt + 1
-            val now = System.currentTimeMillis()
-            if (error is CancellationException ||
-                error.isNonRetryableRemoteFailure() ||
-                !reconnectionManager.shouldRetry(nextAttempt, now)
-            ) {
-                rethrowTerminalConnectionFailure(error)
-            }
-            val delayMillis = reconnectionManager.nextDelayMillis(attempt)
-            updateState {
-                it.copy(
-                    terminal =
-                        it.terminal.copy(
-                            output =
-                                it.terminal.output +
-                                    "Connection failed: ${error.message ?: error::class.simpleName}. Retrying in ${delayMillis}ms...\n",
-                        ),
-                )
-            }
-            delay(delayMillis)
-            attempt = nextAttempt
-        }
-    }
-
-    private fun rethrowTerminalConnectionFailure(error: Throwable): Nothing {
-        if (error is CancellationException) throw error
-        throw error
-    }
-
-    private fun isCurrentTerminalSession(
-        generation: Long,
-        profileId: DeviceProfileId,
-    ): Boolean =
-        generation == terminalGeneration &&
-            state.value.screen == AndroidHomeScreenMode.Terminal &&
-            state.value.selectedProfileId == profileId
-
-    private fun isValidPtySize(
-        columns: Int?,
-        rows: Int?,
-    ): Boolean = columns != null && columns in 20..300 && rows != null && rows in 5..120
 
     fun sendInput() {
         val input = state.value.terminal.input
-        if (input.isEmpty()) return
-        val session = activeTerminalSession ?: return
-        scope.launch {
-            runCatching {
-                terminalInputMutex.withLock {
-                    session.send(TerminalInput((input + "\r").toByteArray(Charsets.UTF_8)))
-                }
-            }.onSuccess {
-                updateState {
-                    val nextInput = if (it.terminal.input == input) "" else it.terminal.input
-                    it.copy(terminal = it.terminal.copy(input = nextInput))
-                }
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                updateState {
-                    it.copy(
-                        terminal =
-                            it.terminal.copy(
-                                output =
-                                    (it.terminal.output + "\nSend failed: ${error.message}\n")
-                                        .takeLast(TERMINAL_OUTPUT_LIMIT),
-                            ),
-                    )
-                }
-            }
-        }
+        if (input.isNotEmpty()) write((input + "\r").encodeToByteArray(), input)
     }
 
     fun sendText(text: String) {
-        if (text.isEmpty()) return
-        val session = activeTerminalSession ?: return
-        val payload = text.replace("\r\n", "\n").replace('\n', '\r')
-        if (payload.isEmpty()) return
-        scope.launch {
-            runCatching {
-                terminalInputMutex.withLock {
-                    session.send(TerminalInput(payload.toByteArray(Charsets.UTF_8)))
-                }
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                updateState {
-                    it.copy(
-                        terminal =
-                            it.terminal.copy(
-                                output =
-                                    (it.terminal.output + "\nInput failed: ${error.message}\n")
-                                        .takeLast(TERMINAL_OUTPUT_LIMIT),
-                            ),
-                    )
-                }
-            }
-        }
+        if (text.isNotEmpty()) write(text.replace("\r\n", "\n").replace('\n', '\r').encodeToByteArray())
     }
 
     fun sendKey(key: TerminalKeyStroke) {
+        if (key == TerminalKeyStroke.ClearScreen) clearOutput()
+        write(key.bytes())
+    }
+
+    private fun write(
+        bytes: ByteArray,
+        submitted: String? = null,
+    ) {
         val session = activeTerminalSession ?: return
-        if (key == TerminalKeyStroke.ClearScreen) {
-            updateState { it.copy(terminal = it.terminal.copy(output = "")) }
-        }
         scope.launch {
             runCatching {
                 terminalInputMutex.withLock {
-                    session.send(TerminalInput(key.bytes()))
+                    if (session !== activeTerminalSession) return@launch
+                    session.send(TerminalInput(bytes))
+                }
+            }.onSuccess {
+                if (submitted != null && activeTerminalSession === session) {
+                    updateState { if (it.terminal.input != submitted) it else it.copy(terminal = it.terminal.copy(input = "")) }
                 }
             }.onFailure { error ->
                 if (error is CancellationException) throw error
-                updateState {
-                    it.copy(
-                        terminal =
-                            it.terminal.copy(
-                                output =
-                                    (it.terminal.output + "\nKey send failed: ${error.message}\n")
-                                        .takeLast(TERMINAL_OUTPUT_LIMIT),
-                            ),
-                    )
+                if (session === activeTerminalSession) {
+                    updateState { it.copy(terminal = it.terminal.copy(notice = strings().getString(R.string.console_write_failed))) }
                 }
             }
         }
     }
 
-    fun close() {
-        val session = activeTerminalSession
-        activeTerminalSession = null
-        terminalGeneration += 1
-        val connectJob = terminalConnectionJob
-        terminalConnectionJob = null
-        connectJob?.cancel()
-        onSessionIdle()
-        terminalOutputJob?.cancel()
-        terminalOutputJob = null
+    private fun stopSession(notifyIdle: Boolean = true) {
+        terminalGeneration++
         terminalResizeJob?.cancel()
         terminalResizeJob = null
-        updateState {
-            it.copy(
-                screen = AndroidHomeScreenMode.Detail,
-                terminal = TerminalUiState(),
-            )
-        }
-        scope.launch {
-            runCatching { session?.close() }
-            connectJob?.cancelAndJoin()
-        }
+        terminalConnectionJob?.cancel()
+        terminalConnectionJob = null
+        activeTerminalSession = null
+        if (notifyIdle) onSessionIdle()
     }
 
-    private fun DeviceProfile.withSshRoutePort(route: SshRoutePlan): DeviceProfile = copy(sshPort = route.host.port ?: sshPort)
-
-    private fun Throwable.isNonRetryableRemoteFailure(): Boolean = (this as? AndroidRemoteOperationException)?.failure?.retryable == false
+    fun close() {
+        stopSession()
+        updateState { it.copy(screen = AndroidHomeScreenMode.Detail, terminal = TerminalUiState()) }
+    }
 }
-
-private fun TerminalUiState.acceptsAutoResize(
-    columns: Int,
-    rows: Int,
-): Boolean =
-    columns in 20..300 &&
-        rows in 5..120 &&
-        connected &&
-        !connecting &&
-        !resizing &&
-        (this.columns != columns.toString() || this.rows != rows.toString())
-
-private const val AUTO_RESIZE_DEBOUNCE_MILLIS = 180L
-
-private sealed interface TerminalRecovery {
-    data object Stop : TerminalRecovery
-
-    data class Retry(
-        val attempt: Int,
-    ) : TerminalRecovery
-
-    data class Reconnected(
-        val session: TerminalSession,
-        val route: SshRoutePlan,
-    ) : TerminalRecovery
-}
-
-private const val TERMINAL_OUTPUT_LIMIT = 32_000

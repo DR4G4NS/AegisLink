@@ -36,6 +36,12 @@ interface LocalPairingServer {
 
     fun reject(requestId: String)
 
+    /** End an unsuccessful approval without passing system errors or credentials to the phone. */
+    fun failApproval(
+        requestId: String,
+        failureCode: String,
+    ) = reject(requestId)
+
     fun stop()
 
     /**
@@ -50,6 +56,8 @@ interface LocalPairingServer {
         const val DEFAULT_PENDING_APPROVAL_HOLD_MILLIS = 180_000L
     }
 }
+
+internal val PAIRING_SSH_ERROR_CODE = Regex("""\bSSH-[0-9]{4}\b""")
 
 sealed interface PairingRequestDispatchResult {
     data object Accepted : PairingRequestDispatchResult

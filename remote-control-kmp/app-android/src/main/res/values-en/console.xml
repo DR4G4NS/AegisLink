@@ -1,0 +1,34 @@
+<resources>
+    <string name="console_relay_ready">Phone registered</string>
+    <string name="console_relay_check">Check the server address and try again.</string>
+    <string name="console_relay_saved">This PC already has a saved ID.</string>
+    <string name="console_blocked">Could not authorize the session. Check terminal access on your PC.</string>
+    <string name="console_unreachable">Could not connect. Check your network and open Aegis on your PC.</string>
+    <string name="console_resize_failed">Could not resize the terminal.</string>
+    <string name="console_write_failed">Could not send text. Check your connection.</string>
+    <string name="console_find">Find in terminal</string>
+    <string name="console_end_search">Close search</string>
+    <string name="console_next">Next line</string>
+    <string name="console_previous">Previous line</string>
+    <string name="console_retry">Reconnect</string>
+    <string name="console_font">Text size</string>
+    <string name="console_actions">Terminal options</string>
+    <string name="console_extra">More keys</string>
+    <string name="console_return">Enter</string>
+    <string name="console_paste">Paste text</string>
+    <string name="console_paste_warning">This text contains line breaks. Pasting may run commands on your PC.</string>
+    <string name="console_paste_confirm">Paste into terminal</string>
+    <string name="console_empty_clip">There is no text to paste.</string>
+    <string name="console_paste_too_long">Paste this text in smaller sections.</string>
+    <string name="console_copied">Output copied</string>
+    <string name="console_hide_ime">Hide keyboard</string>
+    <string name="console_close_title">Close the terminal?</string>
+    <string name="console_close_hint">The session on %1$s will close and its visible output will be lost.</string>
+    <string name="console_interrupt">Interrupt command</string>
+    <string name="console_previous_cmd">Previous command</string>
+    <string name="console_next_cmd">Next command</string>
+    <string name="console_left">Move left</string>
+    <string name="console_right">Move right</string>
+    <string name="console_bottom">Latest line</string>
+    <string name="console_open_hint">Tap to type</string>
+</resources>

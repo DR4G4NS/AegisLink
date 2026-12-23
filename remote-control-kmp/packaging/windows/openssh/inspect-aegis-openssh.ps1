@@ -61,6 +61,25 @@ function Get-WakeOnLanConfigs {
         } catch {
             $capabilityReason = "WOL-7203 CAPABILITY_QUERY_UNAVAILABLE: $($_.Exception.GetType().Name)"
         }
+        # Some drivers fail the power-management CIM query. Read only the exact,
+        # standardized NDIS setting, independent of localized or inverted vendor labels.
+        if ($capabilityReason -like 'WOL-7203 *') {
+            try {
+                $setting = @(Get-NetAdapterAdvancedProperty -Name $adapter.Name -AllProperties -RegistryKeyword '*WakeOnMagicPacket' -ErrorAction Stop |
+                    Where-Object { $_.Name -eq $adapter.Name -and $_.RegistryKeyword -eq '*WakeOnMagicPacket' })
+                if ($setting.Count -eq 1 -and @($setting[0].RegistryValue).Count -eq 1) {
+                    switch ([string]$setting[0].RegistryValue[0]) {
+                        '1' {
+                            $capability = 'Supported'
+                            $capabilityReason = $null
+                        }
+                        '0' { $capabilityReason = 'WOL-7204 MAGIC_PACKET_WAKE_DISABLED' }
+                    }
+                }
+            } catch {
+                # Retain the original unknown state when driver settings cannot be queried.
+            }
+        }
         if (-not $ipAddress) {
             $capabilityReason = (@($capabilityReason, 'WOL-7205 DIRECTED_BROADCAST_UNAVAILABLE') | Where-Object { $_ }) -join '; '
         }

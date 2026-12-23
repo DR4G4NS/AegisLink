@@ -10,6 +10,7 @@ import dev.aegis.remote.core.nat.ValidatedIceRoute
 import dev.aegis.remote.core.nat.routeHealthFromSelectedPair
 import dev.aegis.remote.core.relay.RelayClient
 import dev.aegis.remote.core.routing.RouteHealthChecker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
@@ -49,24 +50,26 @@ class AndroidRouteHealthChecker(
                     else -> error("Unsupported TCP route")
                 }
             val port = host.port ?: defaultTcpPort(route)
-            val started = System.currentTimeMillis()
+            val started = System.nanoTime()
             try {
                 Socket().use { socket ->
-                    socket.connect(InetSocketAddress(host.host, port), timeoutMillis)
+                    socket.cancellableProbe { socket.connect(InetSocketAddress(host.host, port), timeoutMillis) }
                 }
                 RouteHealth(
                     routeType = route.type,
                     available = true,
-                    latencyMs = System.currentTimeMillis() - started,
+                    latencyMs = (System.nanoTime() - started) / 1_000_000L,
                     reason = "$label TCP $port reachable",
                     evidence = RouteEvidence.UnprovenHint,
                     hint = true,
                 )
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 RouteHealth(
                     routeType = route.type,
                     available = false,
-                    latencyMs = System.currentTimeMillis() - started,
+                    latencyMs = (System.nanoTime() - started) / 1_000_000L,
                     reason = "$label TCP $port failed: ${error.javaClass.simpleName}",
                     evidence = RouteEvidence.Unavailable,
                     hint = false,
@@ -114,6 +117,8 @@ class AndroidRouteHealthChecker(
                 selectedRoute = selectedIceRoute(),
                 reasonWhenMissing = "STUN binding is a hint, not a selected ICE pair",
             ).copy(latencyMs = clock() - started)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             RouteHealth(
                 routeType = route.type,
@@ -165,6 +170,8 @@ class AndroidRouteHealthChecker(
                 selectedRoute = selectedIceRoute(),
                 reasonWhenMissing = "TURN credentials are a hint, not a selected ICE pair",
             ).copy(latencyMs = clock() - started)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             RouteHealth(
                 routeType = route.type,

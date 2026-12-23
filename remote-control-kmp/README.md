@@ -15,13 +15,15 @@ elevated, infrastructure, and signing gates that remain open.
 2. The installer provisions the visible host and its isolated
    `AegisOpenSSH` service on loopback TCP 48222. The desktop app owns external
    access on that port and closes active terminal/file connections when it exits.
-3. Scan the signed, short-lived, one-use QR payload v3 in Android.
-4. Verify the payload's P-256 signature and pins, then approve the Android
-   identity visibly on Windows.
-5. Android creates the PC profile and enrolls only its generated SSH public key.
+3. Open **Home** in Aegis on the PC. On Android, use the
+   [QR scanner](app-android/README.md#link-a-computer) to link the computer.
+4. Android verifies the signed QR and pins automatically. Review the phone's
+   identity and select **Approve** on the PC.
+5. Windows enrolls the phone's SSH public key and Android saves the PC profile.
 6. Use the LAN session for video, input, bounded text clipboard, terminal, SFTP,
    and supported Wake-on-LAN.
-7. Save the PC address in **Remote access** on Android and verify the paired PC.
+7. Check the PC address in **Remote access** on Android and verify the paired PC.
+   The QR includes the Tailscale IPv4 address when the host detects both LAN and Tailscale.
    The guided option uses Tailscale on both devices; public IP/port forwarding is
    also supported. See the [remote access guide](docs/REMOTE_ACCESS.md).
    The optional relay connection remains under diagnostics and requires its
@@ -29,6 +31,9 @@ elevated, infrastructure, and signing gates that remain open.
 
 No password, private key, permanent token, or recovery secret is placed in the
 QR.
+
+For the other direction, open **Android** on the desktop to
+[control one or more authorized phones with scrcpy](app-desktop/README.md#control-android-from-your-pc).
 
 ## Current implementation
 

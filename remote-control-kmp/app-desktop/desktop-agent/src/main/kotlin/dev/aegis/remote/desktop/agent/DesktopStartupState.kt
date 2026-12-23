@@ -16,17 +16,20 @@ internal fun DesktopAgentState.withStartedPairingSession(
     clock: () -> Long,
 ): DesktopAgentState {
     val storedRelayConfig = startupSettings.storedRelayConfig
+    val paused = startupSettings.relayPaused
     val autostart = startupSettings.autostart
     val capabilities = startupSettings.capabilities
     val startedState =
         copy(
             pairingServerRunning = true,
             pairingUrl = pairingSession.url,
+            tailscaleHost = pairingSession.tailscaleHost,
             pairingCode = pairingSession.pairingCode,
             agentFingerprint = pairingSession.agentFingerprint,
             pairingQrPayload = pairingQrPayload,
             pairingQrExpiresAtEpochMillis = pairingSession.expiresAtEpochMillis,
             openSshAvailable = startupSettings.openSshAvailable,
+            wakeOnLanAdapters = startupSettings.wakeOnLanAdapters,
             manualConnectionInfo = startupSettings.manualConnectionInfo,
             captureCapability = capabilities.capture,
             inputCapability = capabilities.input,
@@ -37,18 +40,21 @@ internal fun DesktopAgentState.withStartedPairingSession(
             clipboardSyncEnabled = startupSettings.clipboardSyncEnabled,
             relayUrl = activeRelayConnector?.relayUrl ?: storedRelayConfig?.relayUrl,
             relayDeviceId = storedRelayConfig?.deviceId?.value,
+            relayPaused = paused,
             remoteAccessEnabled = remoteAccessEnabled,
             relayConfigurationMessage =
-                if (activeRelayConnector == null) {
-                    "Configura un relay para habilitar el acceso remoto"
-                } else {
-                    "Configuración de relay cargada"
+                when {
+                    paused -> "Relay en pausa"
+                    activeRelayConnector == null && storedRelayConfig != null -> "No se pudo iniciar el relay"
+                    activeRelayConnector == null -> "Configura un relay para habilitar el acceso remoto"
+                    else -> "Configuración de relay cargada"
                 },
             relayConfigurationMessageCode =
-                if (activeRelayConnector == null) {
-                    RelayConfigurationMessageCode.NotConfigured
-                } else {
-                    RelayConfigurationMessageCode.Loaded
+                when {
+                    paused -> RelayConfigurationMessageCode.Paused
+                    activeRelayConnector == null && storedRelayConfig != null -> RelayConfigurationMessageCode.ConnectionFailed
+                    activeRelayConnector == null -> RelayConfigurationMessageCode.NotConfigured
+                    else -> RelayConfigurationMessageCode.Loaded
                 },
             autostartAvailable = autostart.available,
             autostartEnabled = autostart.enabled,

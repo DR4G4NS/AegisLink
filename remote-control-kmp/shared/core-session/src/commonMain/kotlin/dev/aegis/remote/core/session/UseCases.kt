@@ -77,28 +77,32 @@ class ResolveSshRouteUseCase(
             profile.copy(
                 localHost = profile.localHost.copy(port = profile.sshPort),
                 vpnHost = profile.vpnHost?.let { it.copy(port = profile.remoteSshPort ?: profile.sshPort) },
+                // SSH never uses WebRTC signaling or TURN. Do not request credentials
+                // or wait for Internet diagnostics when opening a shell or folder.
+                relayDeviceId = null,
             )
-        val resolvedDiagnostics = diagnostics ?: routeManager.detectAvailableRoutes(sshProbeProfile)
+        val resolvedDiagnostics = diagnostics ?: routeManager.probeSshRoutes(sshProbeProfile)
         val availableTypes =
             resolvedDiagnostics.health
                 .filter { it.available }
                 .map { it.routeType }
                 .toSet()
-        val vpnHost = profile.vpnHost
+        val vpnHost = sshProbeProfile.vpnHost?.takeIf { ConnectionRouteType.Vpn in availableTypes }
+        val lanAvailable = ConnectionRouteType.Lan in availableTypes
 
         val route =
             when {
-                ConnectionRouteType.Lan in availableTypes -> {
-                    ConnectionRoute.LanRoute(profile.localHost.copy(port = profile.sshPort))
+                vpnHost != null && (!lanAvailable || routeManager.selectBestRoute(sshProbeProfile, resolvedDiagnostics) is ConnectionRoute.VpnRoute) -> {
+                    ConnectionRoute.VpnRoute(vpnHost)
                 }
 
-                ConnectionRouteType.Vpn in availableTypes && vpnHost != null -> {
-                    ConnectionRoute.VpnRoute(vpnHost.copy(port = profile.remoteSshPort ?: profile.sshPort))
+                lanAvailable -> {
+                    ConnectionRoute.LanRoute(sshProbeProfile.localHost)
                 }
 
                 else -> {
                     routeManager
-                        .selectBestRoute(profile, resolvedDiagnostics)
+                        .selectBestRoute(sshProbeProfile, resolvedDiagnostics)
                         ?.takeIf { it.type in sshRouteTypes }
                         ?.withDefaultSshPort(profile)
                 }

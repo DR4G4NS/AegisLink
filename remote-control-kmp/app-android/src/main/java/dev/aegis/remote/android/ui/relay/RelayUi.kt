@@ -112,6 +112,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -119,6 +120,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -127,7 +129,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.aegis.remote.android.R
-import dev.aegis.remote.android.home.AddProfileDraft
 import dev.aegis.remote.android.home.AegisAndroidAppGraph
 import dev.aegis.remote.android.home.AndroidHomeAction
 import dev.aegis.remote.android.home.AndroidHomeScreenMode
@@ -135,6 +136,7 @@ import dev.aegis.remote.android.home.AndroidHomeUiState
 import dev.aegis.remote.android.home.AndroidHomeViewModel
 import dev.aegis.remote.android.home.AndroidHomeViewModelFactory
 import dev.aegis.remote.android.home.ClipboardUiState
+import dev.aegis.remote.android.home.DirectAccessDraft
 import dev.aegis.remote.android.home.LocalPairingDraft
 import dev.aegis.remote.android.home.LocalPairingStage
 import dev.aegis.remote.android.home.RelayUiState
@@ -145,6 +147,10 @@ import dev.aegis.remote.android.home.TerminalUiState
 import dev.aegis.remote.android.home.VisualPointerPosition
 import dev.aegis.remote.android.home.VisualUiState
 import dev.aegis.remote.android.home.WolUiState
+import dev.aegis.remote.android.home.hasTailscaleAddress
+import dev.aegis.remote.android.home.prefersTailscale
+import dev.aegis.remote.android.home.setPreferredTailscale
+import dev.aegis.remote.android.home.validationError
 import dev.aegis.remote.android.ui.components.OnyxTextField
 import dev.aegis.remote.android.ui.components.localizedStatusMessage
 import dev.aegis.remote.android.ui.components.onyxSwitchColors
@@ -166,6 +172,7 @@ import dev.aegis.remote.core.terminal.TerminalKeyStroke
 import dev.aegis.remote.core.terminal.TerminalTextBuffer
 import dev.aegis.remote.core.terminal.TerminalViewportMetrics
 import dev.aegis.remote.core.terminal.TerminalViewportSizer
+import dev.aegis.remote.relayclient.isAllowedRelayUrl
 import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
@@ -185,71 +192,30 @@ private fun RelayDiagnosticSummary(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(stringResource(R.string.relay_target_computer), color = OnyxColors.OnSurfaceVariant, fontSize = 12.sp)
+            Text(profile.displayName, color = OnyxColors.OnSurfaceStrong, style = MaterialTheme.typography.titleMedium)
+            val label =
+                when {
+                    relay.busy -> R.string.relay_connecting
+                    relay.lastSessionApproved -> R.string.relay_session_approved
+                    relay.lastSessionId != null -> R.string.relay_session_waiting
+                    relay.registered -> R.string.console_relay_ready
+                    relay.message != null -> R.string.console_relay_check
+                    else -> R.string.not_configured
+                }
             Text(
-                profile.relayDeviceId?.value
-                    ?: relay.pcRelayDeviceId.takeIf { it.isNotBlank() }
-                    ?: stringResource(R.string.not_configured),
-                color =
-                    if (profile.relayDeviceId == null &&
-                        relay.pcRelayDeviceId.isBlank()
-                    ) {
-                        OnyxColors.Error
-                    } else {
-                        OnyxColors.OnSurface
-                    },
-                fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
+                stringResource(label),
+                color = if (relay.registered) OnyxColors.Primary else OnyxColors.OnSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
             )
-            relay.lastSessionId?.let {
-                val status =
-                    stringResource(
-                        if (relay.lastSessionApproved) R.string.relay_session_approved else R.string.relay_session_waiting,
-                    )
-                Text(
-                    stringResource(R.string.relay_last_session, it, status),
-                    color = OnyxColors.Primary,
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-            }
-            if (relay.turnUrls.isNotEmpty()) {
-                Text(
-                    stringResource(R.string.relay_backup_servers, relay.turnUrls.joinToString()),
-                    color = OnyxColors.OnSurfaceVariant,
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-            }
-            relay.turnCredentialRef?.let {
-                Text(
-                    stringResource(R.string.relay_turn_protected, it),
-                    color = OnyxColors.OnSurfaceVariant,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-            }
-            relay.turnCredentialsExpiresAtEpochMillis?.let {
-                Text(
-                    stringResource(R.string.relay_turn_expires, it),
-                    color = OnyxColors.Primary,
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-            }
-            relay.message?.let {
-                Text(
-                    it.localizedStatusMessage(),
-                    color = if (relay.registered) OnyxColors.OnSurfaceVariant else OnyxColors.Error,
-                    fontSize = 13.sp,
-                )
+            if (profile.relayDeviceId != null) {
+                Text(stringResource(R.string.console_relay_saved), color = OnyxColors.OnSurfaceVariant, fontSize = 13.sp)
             }
         }
     }
 }
 
 @Composable
-private fun LegacyConnectionSettings(
+private fun RelaySettings(
     profile: DeviceProfile,
     relay: RelayUiState,
     dispatch: (AndroidHomeAction) -> Unit,
@@ -260,16 +226,24 @@ private fun LegacyConnectionSettings(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         RelayDiagnosticSummary(profile, relay)
-        OnyxTextField(stringResource(R.string.relay_url_required), relay.relayUrl) {
+        val invalidUrl = relay.relayUrl.isNotBlank() && !isAllowedRelayUrl(relay.relayUrl.trim())
+        OnyxTextField(
+            stringResource(R.string.relay_url_required),
+            relay.relayUrl,
+            supportingText = stringResource(if (invalidUrl) R.string.relay_invalid_url else R.string.relay_transport_help),
+            isError = invalidUrl,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            enabled = !relay.busy,
+        ) {
             dispatch(AndroidHomeAction.UpdateRelayDraft(relay.copy(relayUrl = it, message = null)))
         }
-        OnyxTextField(stringResource(R.string.relay_phone_id_optional), relay.phoneRelayDeviceId) {
+        OnyxTextField(stringResource(R.string.relay_phone_id_optional), relay.phoneRelayDeviceId, enabled = !relay.busy) {
             dispatch(AndroidHomeAction.UpdateRelayDraft(relay.copy(phoneRelayDeviceId = it, registered = false, message = null)))
         }
-        OnyxTextField(stringResource(R.string.relay_phone_name_required), relay.phoneName) {
+        OnyxTextField(stringResource(R.string.relay_phone_name_required), relay.phoneName, enabled = !relay.busy) {
             dispatch(AndroidHomeAction.UpdateRelayDraft(relay.copy(phoneName = it, message = null)))
         }
-        OnyxTextField(stringResource(R.string.relay_pc_id_required), relay.pcRelayDeviceId) {
+        OnyxTextField(stringResource(R.string.relay_pc_id_required), relay.pcRelayDeviceId, enabled = !relay.busy) {
             dispatch(AndroidHomeAction.UpdateRelayDraft(relay.copy(pcRelayDeviceId = it, message = null)))
         }
         Row(
@@ -287,13 +261,14 @@ private fun LegacyConnectionSettings(
             }
             Switch(
                 checked = relay.enabled,
+                enabled = !relay.busy,
                 onCheckedChange = { dispatch(AndroidHomeAction.UpdateRelayDraft(relay.copy(enabled = it, message = null))) },
                 colors = onyxSwitchColors(),
             )
         }
         Button(
             onClick = { dispatch(AndroidHomeAction.RegisterRelayDevice) },
-            enabled = !relay.busy,
+            enabled = !relay.busy && relay.validationError() == null,
             colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.PrimaryContainer),
             shape = RoundedCornerShape(999.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -369,28 +344,34 @@ internal fun RelayScreen(
     relay: RelayUiState,
     dispatch: (AndroidHomeAction) -> Unit,
 ) {
-    var draft by remember(profile.id, profile.vpnHost, profile.remoteSshPort) {
-        mutableStateOf(
-            dev.aegis.remote.android.home.DirectAccessDraft(
-                host = profile.vpnHost?.host.orEmpty(),
-                connectionPort = (profile.vpnHost?.port ?: 48291).toString(),
-                filePort = (profile.remoteSshPort ?: profile.sshPort).toString(),
-            ),
-        )
+    val saved = remember(profile.vpnHost, profile.remoteSshPort, profile.sshPort) { DirectAccessDraft.from(profile) }
+    var draft by remember(profile.id, saved) { mutableStateOf(saved) }
+    var showHelp by remember(profile.id) { mutableStateOf(false) }
+    var confirmRemoval by remember(profile.id, saved) { mutableStateOf(false) }
+    var portsVisible by remember(profile.id, saved) {
+        mutableStateOf(saved.validConnectionPort == null || saved.validFilePort == null)
     }
-    var publicAddress by remember { mutableStateOf(false) }
-    var portsVisible by remember { mutableStateOf(false) }
-    var diagnosticsVisible by remember { mutableStateOf(false) }
+    var diagnosticsVisible by remember(profile.id) { mutableStateOf(false) }
+
+    fun edit(value: DirectAccessDraft) {
+        draft = value
+        if (relay.directResult != null) dispatch(AndroidHomeAction.UpdateRelayDraft(relay.copy(directResult = null)))
+    }
     if (diagnosticsVisible) {
+        BackHandler { diagnosticsVisible = false }
         Column(Modifier.fillMaxSize()) {
             TextButton(onClick = { diagnosticsVisible = false }) { Text(stringResource(R.string.back)) }
-            LegacyConnectionSettings(profile, relay, dispatch)
+            RelaySettings(profile, relay, dispatch)
         }
         return
     }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        Modifier
+            .fillMaxSize()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -400,12 +381,169 @@ internal fun RelayScreen(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
+        DirectRouteOptions(profile, relay.busy)
+        TextButton(onClick = { showHelp = !showHelp }) {
+            Text(stringResource(if (showHelp) R.string.remote_hide_help else R.string.remote_help))
+        }
+        if (showHelp) RemoteSetupGuide()
+        val invalidHost = draft.host.isNotEmpty() && draft.validHost == null
+        OnyxTextField(
+            stringResource(R.string.direct_address),
+            draft.host,
+            supportingText = stringResource(if (invalidHost) R.string.remote_address_error else R.string.direct_address_hint),
+            isError = invalidHost,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            enabled = !relay.busy,
+        ) { edit(draft.copy(host = it)) }
+        TextButton(onClick = { portsVisible = !portsVisible }, enabled = draft.validConnectionPort != null && draft.validFilePort != null) {
+            Text(stringResource(if (portsVisible) R.string.direct_hide_ports else R.string.direct_ports))
+        }
+        if (portsVisible) {
+            PortField(R.string.direct_connection_port, draft.connectionPort, draft.validConnectionPort == null, relay.busy) {
+                edit(draft.copy(connectionPort = it))
+            }
+            PortField(R.string.direct_file_port, draft.filePort, draft.validFilePort == null, relay.busy) { edit(draft.copy(filePort = it)) }
+        }
+        Button(
+            onClick = { dispatch(AndroidHomeAction.SaveDirectAccess(draft)) },
+            enabled = !relay.busy && draft.isValid,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.PrimaryContainer, contentColor = OnyxColors.OnPrimaryContainer),
+        ) {
+            val label =
+                when {
+                    relay.busy -> R.string.direct_checking
+                    draft == saved && profile.hasTailscaleAddress() -> R.string.tailscale_test
+                    draft == saved && profile.vpnHost != null -> R.string.remote_recheck
+                    else -> R.string.direct_save
+                }
+            Text(stringResource(label), textAlign = TextAlign.Center)
+        }
+        if (draft != saved) {
+            TextButton(onClick = { edit(saved) }, enabled = !relay.busy) { Text(stringResource(R.string.remote_undo)) }
+        }
+        relay.directResult?.let { result ->
+            Text(
+                stringResource(result),
+                color = if (result == R.string.direct_verified || result == R.string.remote_removed) OnyxColors.Primary else OnyxColors.Warning,
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (profile.vpnHost != null) {
+            TextButton(onClick = { confirmRemoval = true }, enabled = !relay.busy) {
+                Text(stringResource(R.string.direct_remove), color = OnyxColors.Error)
+            }
+        }
+        TextButton(onClick = { diagnosticsVisible = true }, enabled = !relay.busy) { Text(stringResource(R.string.direct_diagnostics)) }
+    }
+    if (confirmRemoval) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoval = false },
+            containerColor = OnyxColors.ContainerHigh,
+            title = { Text(stringResource(R.string.direct_remove)) },
+            text = { Text(stringResource(R.string.remote_remove_body, saved.host)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemoval = false
+                        dispatch(AndroidHomeAction.RemoveDirectAccess)
+                    },
+                ) { Text(stringResource(R.string.direct_remove), color = OnyxColors.Error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemoval = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+}
+
+@Composable
+private fun DirectRouteOptions(
+    profile: DeviceProfile,
+    busy: Boolean,
+) {
+    val context = LocalContext.current
+    var preferred by remember(profile.id, profile.vpnHost) { mutableStateOf(prefersTailscale(context, profile)) }
+    val tailscale = profile.hasTailscaleAddress()
+    val launch = remember(context) { context.packageManager.getLaunchIntentForPackage("com.tailscale.ipn") }
+    Column(
+        Modifier.fillMaxWidth().background(OnyxColors.ContainerLow, RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                stringResource(if (tailscale) R.string.tailscale_prefer else R.string.direct_auto),
+                color = OnyxColors.OnSurfaceStrong,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (tailscale) {
+                Switch(
+                    checked = preferred,
+                    enabled = !busy,
+                    onCheckedChange = {
+                        setPreferredTailscale(context, profile, it)
+                        preferred = it
+                    },
+                    modifier = Modifier.semantics { contentDescription = context.getString(R.string.tailscale_prefer) },
+                    colors = onyxSwitchColors(),
+                )
+            }
+        }
+        Text(
+            stringResource(if (preferred) R.string.tailscale_preferred_hint else R.string.direct_auto_hint),
+            color = OnyxColors.OnSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(stringResource(R.string.direct_encrypted), color = OnyxColors.Primary, style = MaterialTheme.typography.labelMedium)
+        if (launch != null) {
+            TextButton(onClick = {
+                try {
+                    context.startActivity(launch)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    android.widget.Toast
+                        .makeText(context, R.string.tailscale_missing, android.widget.Toast.LENGTH_SHORT)
+                        .show()
+                }
+            }) { Text(stringResource(R.string.tailscale_open)) }
+        }
+    }
+}
+
+@Composable
+private fun PortField(
+    label: Int,
+    value: String,
+    invalid: Boolean,
+    busy: Boolean,
+    onChange: (String) -> Unit,
+) {
+    OnyxTextField(
+        stringResource(label),
+        value,
+        supportingText = if (invalid) stringResource(R.string.remote_port_error) else null,
+        isError = invalid,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        enabled = !busy,
+        onValueChange = onChange,
+    )
+}
+
+@Composable
+private fun RemoteSetupGuide() {
+    var publicAddress by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().background(OnyxColors.ContainerLow, RoundedCornerShape(16.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(false, true).forEach { mode ->
                 Button(
                     onClick = { publicAddress = mode },
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (mode == publicAddress) OnyxColors.PrimaryContainer else OnyxColors.ContainerHigh),
+                    colors =
+                        ButtonDefaults.buttonColors(
+                            containerColor = if (mode == publicAddress) OnyxColors.PrimaryContainer else OnyxColors.ContainerHigh,
+                            contentColor = if (mode == publicAddress) OnyxColors.OnPrimaryContainer else OnyxColors.OnSurface,
+                        ),
                 ) {
                     Text(stringResource(if (mode) R.string.direct_public else R.string.direct_simple), textAlign = TextAlign.Center)
                 }
@@ -413,38 +551,9 @@ internal fun RelayScreen(
         }
         Text(
             stringResource(if (publicAddress) R.string.direct_public_guide else R.string.direct_private_guide),
-            color = OnyxColors.OnSurfaceVariant,
+            color = OnyxColors.OnSurface,
             style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
         )
-        OnyxTextField(
-            stringResource(R.string.direct_address),
-            draft.host,
-            supportingText = stringResource(R.string.direct_address_hint),
-        ) { draft = draft.copy(host = it) }
-        TextButton(onClick = { portsVisible = !portsVisible }) {
-            Text(stringResource(if (portsVisible) R.string.direct_hide_ports else R.string.direct_ports))
-        }
-        if (portsVisible) {
-            OnyxTextField(stringResource(R.string.direct_connection_port), draft.connectionPort) { draft = draft.copy(connectionPort = it) }
-            OnyxTextField(stringResource(R.string.direct_file_port), draft.filePort) { draft = draft.copy(filePort = it) }
-        }
-        Button(
-            onClick = { dispatch(AndroidHomeAction.SaveDirectAccess(draft)) },
-            enabled = !relay.busy && draft.host.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = OnyxColors.PrimaryContainer),
-        ) {
-            Text(stringResource(if (relay.busy) R.string.direct_checking else R.string.direct_save), textAlign = TextAlign.Center)
-        }
-        relay.message?.let { Text(it.localizedStatusMessage(), color = OnyxColors.OnSurfaceVariant, textAlign = TextAlign.Center) }
-        Text(stringResource(R.string.direct_open_pc), color = OnyxColors.OnSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center)
-        if (profile.vpnHost != null) {
-            TextButton(onClick = { dispatch(AndroidHomeAction.RemoveDirectAccess) }, enabled = !relay.busy) {
-                Text(stringResource(R.string.direct_remove), color = OnyxColors.Error)
-            }
-        }
-        TextButton(onClick = { diagnosticsVisible = true }) { Text(stringResource(R.string.direct_diagnostics)) }
+        Text(stringResource(R.string.direct_open_pc), color = OnyxColors.OnSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }

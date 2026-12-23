@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="files_close_search">Close search</string>
+    <string name="files_parent_folder">Go to parent folder</string>
+    <string name="files_show_path">Show path and parent folders</string>
+    <string name="files_toggle_selection">Toggle file selection</string>
+    <string name="files_invalid_name">Enter a valid name without slashes or paths.</string>
+    <string name="files_ascending">Ascending order. Tap to reverse.</string>
+    <string name="files_descending">Descending order. Tap to reverse.</string>
+</resources>

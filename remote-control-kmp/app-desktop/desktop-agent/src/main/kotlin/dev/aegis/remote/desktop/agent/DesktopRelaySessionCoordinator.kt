@@ -45,6 +45,9 @@ internal data class DesktopRelaySessionDependencies(
     val updateState: ((DesktopAgentState) -> DesktopAgentState) -> Unit,
 )
 
+// Direct LAN and Tailscale channels share these maps with the optional relay.
+internal fun <T : Any> ConcurrentHashMap<String, T>.detachRelayValues(): List<T> = keys.filter { it.startsWith("relay:") }.mapNotNull { remove(it) }
+
 internal class DesktopRelaySessionCoordinator(
     private val dependencies: DesktopRelaySessionDependencies,
 ) {
@@ -60,6 +63,8 @@ internal class DesktopRelaySessionCoordinator(
     private val videoStateJobs = dependencies.videoStateJobs
     private val localProtocolDeviceByKey = dependencies.localProtocolDeviceByKey
     private val updateState = dependencies.updateState
+
+    @Volatile
     private var remoteSessionCoordinator: DesktopRemoteSessionCoordinator? = null
 
     fun remoteSessionCoordinator(): DesktopRemoteSessionCoordinator? = remoteSessionCoordinator
@@ -70,15 +75,11 @@ internal class DesktopRelaySessionCoordinator(
 
     suspend fun closeRelaySessionResourcesForIdentityChange() {
         remoteSessionCoordinator = null
-        val protocolBridges = relayProtocolBridges.values.toList()
-        val telemetryBridges = relayTelemetryBridges.values.toList()
-        val inputHandlers = remoteInputHandlers.values.toList()
-        val stateJobs = videoStateJobs.values.toList()
-        relayProtocolBridges.clear()
-        relayTelemetryBridges.clear()
-        remoteInputHandlers.clear()
-        videoStateJobs.clear()
-        stateJobs.forEach(Job::cancel)
+        val protocolBridges = relayProtocolBridges.detachRelayValues()
+        val telemetryBridges = relayTelemetryBridges.detachRelayValues()
+        val inputHandlers = remoteInputHandlers.detachRelayValues()
+        videoStateJobs.detachRelayValues().forEach(Job::cancel)
+        localProtocolDeviceByKey.keys.removeIf { it.startsWith("relay:") }
         val completed =
             withTimeoutOrNull(DESKTOP_SHUTDOWN_TIMEOUT_MILLIS) {
                 telemetryBridges.forEach { bridge ->
@@ -101,6 +102,7 @@ internal class DesktopRelaySessionCoordinator(
     }
 
     fun onRelayDeviceEvent(event: RelayDeviceEvent) {
+        if (state.value.relayPaused) return
         when (event) {
             is RelayDeviceEvent.SessionRequested -> onSessionRequested(event)
             is RelayDeviceEvent.SessionApproved -> logSessionApproved(event)
@@ -129,6 +131,7 @@ internal class DesktopRelaySessionCoordinator(
     }
 
     private suspend fun admitOrQueueSession(event: RelayDeviceEvent.SessionRequested) {
+        if (state.value.relayPaused) return
         val sourceIdentity = event.sourceIdentity?.publicIdentity
         val coordinator = remoteSessionCoordinator
         if (sourceIdentity == null || coordinator == null) {
@@ -170,6 +173,7 @@ internal class DesktopRelaySessionCoordinator(
                 sourceRelayDeviceId = event.sourceRelayDeviceId,
                 sourceIdentity = sourceIdentity,
             )
+        if (coordinator !== remoteSessionCoordinator || state.value.relayPaused || !remoteAccessEnabled()) return
         if (existingAuthorization != null) {
             autoApproveTrustedSession(event, coordinator, existingAuthorization)
             return
@@ -235,6 +239,7 @@ internal class DesktopRelaySessionCoordinator(
                 sourcePublicIdentity = event.sourceIdentity?.publicIdentity,
             )
         updateState {
+            if (it.relayPaused || !it.remoteAccessEnabled) return@updateState it
             it
                 .copy(pendingRelaySessions = (it.pendingRelaySessions + request).takeLast(20))
                 .withLog(
@@ -290,7 +295,9 @@ internal class DesktopRelaySessionCoordinator(
                     },
             )
         }
-        scope.launch { decideSession(request, connector, approved) }
+        scope.launch {
+            if (!state.value.relayPaused && connector === connectorProvider()) decideSession(request, connector, approved)
+        }
     }
 
     private suspend fun decideSession(
@@ -467,6 +474,10 @@ internal class DesktopRelaySessionCoordinator(
         runCatching {
             val peerIdentity = authorization.publicIdentity ?: error("REMOTE_IDENTITY_REQUIRED_FOR_E2EE")
             val channel = connector.openProtocolMessageChannel(sessionId, peerIdentity)
+            if (state.value.relayPaused || connector !== connectorProvider()) {
+                channel.close()
+                error("RELAY_SESSION_CLOSED")
+            }
             remoteSessionCoordinator?.openingSignaling(sessionId)
             dependencies.openDesktopProtocolChannel(
                 sessionId,

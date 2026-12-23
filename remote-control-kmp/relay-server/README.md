@@ -2,6 +2,38 @@
 
 Ktor relay and signaling server.
 
+## Relay temporal en Windows
+
+Para usar [la red local o Tailscale](../docs/CONNECTIVITY.md#conectar-el-teléfono-al-pc)
+basta con vincular el teléfono por QR. Este servidor opcional sirve para probar
+el registro del **propio PC**. En Android, `127.0.0.1` apunta al teléfono.
+
+Necesitas PowerShell 7.4 o posterior, `Get-NetTCPConnection`, JDK 21 con
+`java.exe` en el `PATH` y un puerto TCP libre. Desde `remote-control-kmp`,
+prepara la distribución y arranca el proceso en segundo plano.
+
+```powershell
+.\gradlew.bat :relay-server:relay-main:installDist
+$relay = .\relay-server\scripts\Start-LocalRelay.ps1 -Port 18080
+```
+
+El script genera un secreto temporal, comprueba `/ready` y verifica que solo
+escucha en `127.0.0.1`. En Aegis para Windows, usa `http://127.0.0.1:18080`.
+Si ya guardaste esa dirección, pulsa **Reintentar** o **Reanudar**.
+
+Para terminar, pulsa **Pausar** en Aegis y detén el proceso desde la misma
+consola. El servidor pierde su registro en memoria y no arranca con Windows.
+
+```powershell
+Stop-Process -InputObject $relay
+```
+
+Para conectar dispositivos distintos mediante relay, usa la misma URL
+**HTTPS** en ambos, por ejemplo `https://relay.example.com`, con certificado
+válido y soporte WSS. Mantén el relay temporal limitado al PC.
+
+## Server reference
+
 Current module:
 
 - `relay-main`
@@ -93,25 +125,19 @@ bash relay-server/scripts/verify-turn-allocation.sh
 docker compose -f relay-server/docker-compose.integration.yml down --remove-orphans
 ```
 
-Run:
+## Registro local persistente para desarrollo
+
+Si necesitas conservar el registro entre pruebas, ejecuta el servidor en
+primer plano en una consola aparte. Proporciona `AEGIS_RELAY_TOKEN_HMAC_SECRET`
+desde un gestor de secretos con al menos 32 bytes aleatorios y conserva el
+mismo valor entre arranques. Deja sin definir las variables de PostgreSQL y
+Redis. La ruta de los límites de solicitudes es opcional.
 
 ```powershell
+$env:PORT="18080"
 $env:AEGIS_RELAY_DEVELOPMENT_MODE="true"
-.\relay-server\relay-main\build\install\relay-main\bin\relay-main.bat
-```
-
-Run with persisted registry:
-
-```powershell
-$env:AEGIS_RELAY_DEVELOPMENT_MODE="true"
-$env:AEGIS_RELAY_STORAGE_PATH="$PWD\data\relay-registry.json"
-.\relay-server\relay-main\build\install\relay-main\bin\relay-main.bat
-```
-
-Run with persisted registry and rate-limit buckets:
-
-```powershell
-$env:AEGIS_RELAY_DEVELOPMENT_MODE="true"
+$env:AEGIS_RELAY_LOOPBACK_ONLY="true"
+$env:AEGIS_RELAY_ORIGIN="http://127.0.0.1:18080"
 $env:AEGIS_RELAY_STORAGE_PATH="$PWD\data\relay-registry.json"
 $env:AEGIS_RELAY_RATE_LIMIT_STORAGE_PATH="$PWD\data\relay-rate-limits.json"
 .\relay-server\relay-main\build\install\relay-main\bin\relay-main.bat

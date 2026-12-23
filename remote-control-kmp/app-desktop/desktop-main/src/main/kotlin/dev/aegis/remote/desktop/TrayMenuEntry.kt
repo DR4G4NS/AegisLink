@@ -18,32 +18,25 @@ internal sealed interface TrayMenuEntry {
         override val height: Dp = 66.dp
     }
 
-    data class Info(
-        val text: String,
-        val accent: Boolean = false,
-    ) : TrayMenuEntry {
-        override val height: Dp = 26.dp
-    }
-
     data object Divider : TrayMenuEntry {
         override val height: Dp = 13.dp
     }
 
-    data class Toggle(
-        val label: String,
-        val checked: Boolean,
-        val onToggle: (Boolean) -> Unit,
-    ) : TrayMenuEntry {
-        override val height: Dp = 38.dp
+    sealed interface Control : TrayMenuEntry {
+        val label: String
+        override val height: Dp get() = 38.dp
     }
 
+    data class Toggle(
+        override val label: String,
+        val checked: Boolean,
+        val onToggle: (Boolean) -> Unit,
+    ) : Control
+
     data class Action(
-        val label: String,
+        override val label: String,
         val onClick: () -> Unit,
         val destructive: Boolean = false,
         val trailing: String? = null,
-        val keepOpen: Boolean = false,
-    ) : TrayMenuEntry {
-        override val height: Dp = 38.dp
-    }
+    ) : Control
 }

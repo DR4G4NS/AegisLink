@@ -13,7 +13,7 @@
 
 ## Route order
 
-For WebRTC, prefer LAN, then an explicit VPN/manual route, then direct Internet
+For WebRTC, prefer LAN, then a VPN or saved remote address, then direct Internet
 ICE, then TURN. The signaling relay is rendezvous/control transport, not a video
 server. SSH/SFTP uses only an explicitly reachable TCP route and never TURN.
 

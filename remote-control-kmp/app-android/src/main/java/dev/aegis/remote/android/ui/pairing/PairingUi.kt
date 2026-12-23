@@ -127,7 +127,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.aegis.remote.android.R
-import dev.aegis.remote.android.home.AddProfileDraft
 import dev.aegis.remote.android.home.AegisAndroidAppGraph
 import dev.aegis.remote.android.home.AndroidHomeAction
 import dev.aegis.remote.android.home.AndroidHomeScreenMode
@@ -135,6 +134,7 @@ import dev.aegis.remote.android.home.AndroidHomeUiState
 import dev.aegis.remote.android.home.AndroidHomeViewModel
 import dev.aegis.remote.android.home.AndroidHomeViewModelFactory
 import dev.aegis.remote.android.home.ClipboardUiState
+import dev.aegis.remote.android.home.EditProfileDraft
 import dev.aegis.remote.android.home.LocalPairingDraft
 import dev.aegis.remote.android.home.LocalPairingStage
 import dev.aegis.remote.android.home.RelayUiState
@@ -177,23 +177,15 @@ import java.util.Locale
 import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
 
 @Composable
-internal fun AddProfileForm(
-    draft: AddProfileDraft,
+internal fun EditProfileForm(
+    draft: EditProfileDraft,
     errorMessage: String?,
     dispatch: (AndroidHomeAction) -> Unit,
 ) {
-    val editing = draft.editingProfileId != null
-    val canReusePassword = editing && draft.originalAuthMethod == AuthMethod.Password && draft.existingCredentialsRef != null
-    val canReusePrivateKey = editing && draft.originalAuthMethod == AuthMethod.PrivateKey && draft.existingCredentialsRef != null
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        InfoBanner(
-            title = stringResource(R.string.manual_intro_title),
-            message = stringResource(R.string.manual_intro_message),
-            icon = Icons.Outlined.Terminal,
-        )
         Text(
             stringResource(R.string.required_fields_hint),
             color = OnyxColors.OnSurfaceVariant,
@@ -208,7 +200,7 @@ internal fun AddProfileForm(
                 error = true,
             )
         }
-        FormSectionLabel(stringResource(R.string.manual_identity_section))
+        FormSectionLabel(stringResource(R.string.edit_identity_section))
         OnyxTextField(
             label = stringResource(R.string.field_display_name),
             value = draft.displayName,
@@ -225,7 +217,7 @@ internal fun AddProfileForm(
         ) {
             dispatch(AndroidHomeAction.UpdateDraft(draft.copy(localHost = it)))
         }
-        FormSectionLabel(stringResource(R.string.manual_ssh_section))
+        FormSectionLabel(stringResource(R.string.edit_ssh_section))
         OnyxTextField(
             label = stringResource(R.string.field_ssh_port),
             value = draft.sshPort,
@@ -242,53 +234,7 @@ internal fun AddProfileForm(
         ) {
             dispatch(AndroidHomeAction.UpdateDraft(draft.copy(username = it)))
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(AuthMethod.Password, AuthMethod.PrivateKey).forEach { method ->
-                Button(
-                    onClick = { dispatch(AndroidHomeAction.UpdateDraft(draft.copy(authMethod = method))) },
-                    modifier = Modifier.weight(1f),
-                    colors =
-                        ButtonDefaults.buttonColors(
-                            containerColor = if (draft.authMethod == method) OnyxColors.PrimaryContainer else OnyxColors.ContainerHigh,
-                        ),
-                ) {
-                    Text(
-                        stringResource(if (method == AuthMethod.Password) R.string.field_ssh_password else R.string.field_ssh_private_key),
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-        }
-        if (draft.authMethod == AuthMethod.PrivateKey) {
-            OnyxTextField(
-                label =
-                    stringResource(
-                        if (canReusePrivateKey) R.string.field_private_key_existing else R.string.field_private_key_pem,
-                    ),
-                value = draft.sshPrivateKey,
-                required = !canReusePrivateKey,
-                supportingText = stringResource(R.string.field_ssh_private_key_help),
-                singleLine = false,
-                modifier = Modifier.fillMaxWidth().height(190.dp),
-                onValueChange = { dispatch(AndroidHomeAction.UpdateDraft(draft.copy(sshPrivateKey = it))) },
-            )
-            OnyxTextField(stringResource(R.string.field_private_key_passphrase), draft.sshPrivateKeyPassphrase, password = true) {
-                dispatch(AndroidHomeAction.UpdateDraft(draft.copy(sshPrivateKeyPassphrase = it)))
-            }
-        } else {
-            OnyxTextField(
-                label =
-                    stringResource(
-                        if (canReusePassword) R.string.field_ssh_password_existing else R.string.field_ssh_password,
-                    ),
-                value = draft.sshPassword,
-                password = true,
-                required = !canReusePassword,
-                supportingText = stringResource(R.string.field_ssh_password_help),
-            ) {
-                dispatch(AndroidHomeAction.UpdateDraft(draft.copy(sshPassword = it)))
-            }
-        }
+        SshCredentialFields(draft, dispatch)
         OnyxTextField(
             label = stringResource(R.string.field_ssh_fingerprint),
             value = draft.hostKeyFingerprint,
@@ -297,7 +243,7 @@ internal fun AddProfileForm(
         ) {
             dispatch(AndroidHomeAction.UpdateDraft(draft.copy(hostKeyFingerprint = it)))
         }
-        FormSectionLabel(stringResource(R.string.manual_optional_section))
+        FormSectionLabel(stringResource(R.string.edit_optional_section))
         OnyxTextField(stringResource(R.string.field_vpn_ip), draft.vpnHost) {
             dispatch(AndroidHomeAction.UpdateDraft(draft.copy(vpnHost = it)))
         }
@@ -316,9 +262,67 @@ internal fun AddProfileForm(
             shape = RoundedCornerShape(999.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(stringResource(if (editing) R.string.save_changes else R.string.save_profile), color = OnyxColors.OnSurface)
+            Text(stringResource(R.string.save_changes), color = OnyxColors.OnPrimaryContainer)
         }
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun SshCredentialFields(
+    draft: EditProfileDraft,
+    dispatch: (AndroidHomeAction) -> Unit,
+) {
+    val canReuse = draft.originalAuthMethod == draft.authMethod && draft.existingCredentialsRef != null
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(AuthMethod.Password, AuthMethod.PrivateKey).forEach { method ->
+                Button(
+                    onClick = { dispatch(AndroidHomeAction.UpdateDraft(draft.copy(authMethod = method))) },
+                    modifier = Modifier.weight(1f),
+                    colors =
+                        ButtonDefaults.buttonColors(
+                            containerColor = if (draft.authMethod == method) OnyxColors.PrimaryContainer else OnyxColors.ContainerHigh,
+                            contentColor = if (draft.authMethod == method) OnyxColors.OnPrimaryContainer else OnyxColors.OnSurface,
+                        ),
+                ) {
+                    Text(
+                        stringResource(if (method == AuthMethod.Password) R.string.field_ssh_password else R.string.field_ssh_private_key),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+        if (draft.authMethod == AuthMethod.PrivateKey) {
+            OnyxTextField(
+                label =
+                    stringResource(
+                        if (canReuse) R.string.field_private_key_existing else R.string.field_private_key_pem,
+                    ),
+                value = draft.sshPrivateKey,
+                required = !canReuse,
+                supportingText = stringResource(R.string.field_ssh_private_key_help),
+                singleLine = false,
+                modifier = Modifier.fillMaxWidth().height(190.dp),
+                onValueChange = { dispatch(AndroidHomeAction.UpdateDraft(draft.copy(sshPrivateKey = it))) },
+            )
+            OnyxTextField(stringResource(R.string.field_private_key_passphrase), draft.sshPrivateKeyPassphrase, password = true) {
+                dispatch(AndroidHomeAction.UpdateDraft(draft.copy(sshPrivateKeyPassphrase = it)))
+            }
+        } else {
+            OnyxTextField(
+                label =
+                    stringResource(
+                        if (canReuse) R.string.field_ssh_password_existing else R.string.field_ssh_password,
+                    ),
+                value = draft.sshPassword,
+                password = true,
+                required = !canReuse,
+                supportingText = stringResource(R.string.field_ssh_password_help),
+            ) {
+                dispatch(AndroidHomeAction.UpdateDraft(draft.copy(sshPassword = it)))
+            }
+        }
     }
 }
 
@@ -337,7 +341,6 @@ internal fun LocalPairingForm(
     draft: LocalPairingDraft,
     busy: Boolean,
     stage: LocalPairingStage,
-    message: String?,
     errorMessage: String?,
     dispatch: (AndroidHomeAction) -> Unit,
 ) {
@@ -360,7 +363,7 @@ internal fun LocalPairingForm(
     when {
         terminalFailure && errorMessage != null -> {
             Box(
-                modifier = Modifier.fillMaxSize().padding(bottom = 24.dp),
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 PairingResultCard(
@@ -379,16 +382,18 @@ internal fun LocalPairingForm(
 
         waitingForDesktop -> {
             Box(
-                modifier = Modifier.fillMaxSize().padding(bottom = 24.dp),
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 PairingProgressCard(
                     stage = stage,
                     requestSubmitted = draft.requestId != null,
-                    message = message,
                     onRetry =
                         if (stage == LocalPairingStage.NetworkError) {
-                            { dispatch(AndroidHomeAction.ShowLocalPairing) }
+                            {
+                                scanLocked = false
+                                dispatch(AndroidHomeAction.ShowLocalPairing)
+                            }
                         } else {
                             null
                         },
@@ -424,33 +429,28 @@ internal fun LocalPairingForm(
 internal fun PairingProgressCard(
     stage: LocalPairingStage,
     requestSubmitted: Boolean,
-    message: String?,
     onRetry: (() -> Unit)?,
 ) {
-    val awaitingApproval =
-        requestSubmitted &&
-            stage in
-            setOf(
-                LocalPairingStage.AwaitingApproval,
-                LocalPairingStage.RetryingConnection,
-                LocalPairingStage.NetworkError,
-            )
-    val retrying = requestSubmitted && stage in setOf(LocalPairingStage.RetryingConnection, LocalPairingStage.NetworkError)
-    val unreachable = stage == LocalPairingStage.NetworkError && !requestSubmitted
-    val title =
+    val (titleId, bodyId) =
         when {
-            unreachable -> stringResource(R.string.pairing_unreachable_title)
-            retrying -> stringResource(R.string.pairing_retrying_title)
-            awaitingApproval -> stringResource(R.string.pairing_awaiting_title)
-            else -> stringResource(R.string.pairing_connecting_title)
+            stage == LocalPairingStage.NetworkError && !requestSubmitted -> {
+                R.string.pairing_unreachable_title to R.string.pairing_unreachable_message
+            }
+
+            stage == LocalPairingStage.RetryingConnection || stage == LocalPairingStage.NetworkError -> {
+                R.string.pairing_retrying_title to R.string.pairing_retrying_message
+            }
+
+            stage == LocalPairingStage.AwaitingApproval -> {
+                R.string.pairing_awaiting_title to R.string.pairing_awaiting_message
+            }
+
+            else -> {
+                R.string.pairing_connecting_title to R.string.pairing_connecting_message
+            }
         }
-    val description =
-        when {
-            unreachable -> stringResource(R.string.pairing_unreachable_message)
-            retrying -> stringResource(R.string.pairing_retrying_message)
-            awaitingApproval -> stringResource(R.string.pairing_awaiting_message)
-            else -> stringResource(R.string.pairing_connecting_message)
-        }
+    val title = stringResource(titleId)
+    val description = stringResource(bodyId)
     Column(
         modifier =
             Modifier
@@ -462,7 +462,11 @@ internal fun PairingProgressCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        CircularProgressIndicator(color = OnyxColors.Primary, strokeWidth = 3.dp, modifier = Modifier.size(44.dp))
+        if (onRetry == null) {
+            CircularProgressIndicator(color = OnyxColors.Primary, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
+        } else {
+            Icon(Icons.Outlined.Lan, contentDescription = null, tint = OnyxColors.Error, modifier = Modifier.size(36.dp))
+        }
         Text(
             title,
             color = OnyxColors.OnSurfaceStrong,
@@ -475,33 +479,12 @@ internal fun PairingProgressCard(
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
         )
-        message?.takeIf { it.isNotBlank() }?.let {
-            Text(
-                it.toPairingProgressMessage(),
-                color = OnyxColors.Primary,
-                style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.Center,
-            )
-        }
-        if (awaitingApproval || retrying) {
-            Text(
-                stringResource(R.string.pairing_request_arrives_hint),
-                color = OnyxColors.OnSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.Center,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .background(OnyxColors.ContainerHigh, RoundedCornerShape(12.dp))
-                        .padding(12.dp),
-            )
-        }
         PairingStep(stringResource(R.string.pairing_step_qr), complete = true)
         PairingStep(stringResource(R.string.pairing_step_request), complete = requestSubmitted)
-        PairingStep(stringResource(R.string.pairing_step_approval), complete = false)
+        PairingStep(stringResource(R.string.pairing_step_approval), complete = stage == LocalPairingStage.Approved)
         onRetry?.let {
             OnyxButton(
-                label = stringResource(R.string.retry_connection),
+                label = stringResource(if (requestSubmitted) R.string.retry_connection else R.string.pairing_scan_again),
                 icon = Icons.Outlined.Lan,
                 onClick = it,
                 primary = true,
@@ -523,12 +506,11 @@ internal fun PairingStep(
                     .background(if (complete) OnyxColors.PrimaryContainer else OnyxColors.ContainerHigh, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                Icons.Outlined.AssignmentTurnedIn,
-                contentDescription = null,
-                tint = if (complete) OnyxColors.OnSurfaceStrong else OnyxColors.Outline,
-                modifier = Modifier.size(15.dp),
-            )
+            if (complete) {
+                Icon(Icons.Outlined.AssignmentTurnedIn, contentDescription = null, tint = OnyxColors.Primary, modifier = Modifier.size(16.dp))
+            } else {
+                Box(Modifier.size(8.dp).background(OnyxColors.Outline, RoundedCornerShape(50)))
+            }
         }
         Spacer(Modifier.width(10.dp))
         Text(
@@ -590,6 +572,10 @@ internal fun String.toPairingErrorMessage(): String =
             stringResource(R.string.pairing_error_expired)
         }
 
+        contains("pairing setup failed", ignoreCase = true) -> {
+            stringResource(R.string.pairing_setup_failed)
+        }
+
         contains("reject", ignoreCase = true) -> {
             stringResource(R.string.pairing_error_rejected)
         }
@@ -625,28 +611,4 @@ internal fun String.toPairingErrorMessage(): String =
         }
     }
 
-internal fun String.toPairingErrorDetail(): String? {
-    val code = Regex("""QRP-\d+""").find(this)?.value
-    val compact = trim().replace('\n', ' ').take(160)
-    return when {
-        code != null -> code
-        compact.isNotBlank() -> compact
-        else -> null
-    }
-}
-
-@Composable
-internal fun String.toPairingProgressMessage(): String =
-    when {
-        contains("approval", ignoreCase = true) || contains("waiting", ignoreCase = true) -> {
-            stringResource(R.string.pairing_progress_waiting)
-        }
-
-        contains("contact", ignoreCase = true) || contains("connect", ignoreCase = true) -> {
-            stringResource(R.string.pairing_progress_verifying)
-        }
-
-        else -> {
-            stringResource(R.string.pairing_progress_protecting)
-        }
-    }
+internal fun String.toPairingErrorDetail(): String? = Regex("""\b(?:QRP|SSH)-\d{4}\b""").find(this)?.value

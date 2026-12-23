@@ -5,7 +5,6 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -23,7 +22,9 @@ internal class AppScopedSshGateway(
 ) : AutoCloseable {
     private val lock = Any()
     private val listeners = mutableMapOf<InetAddress, ServerSocket>()
-    private val connections = ConcurrentHashMap.newKeySet<Socket>()
+
+    // Register and retire both halves under the same lock as permission changes.
+    private val connections = mutableSetOf<Socket>()
     private val slots = Semaphore(16)
     private val workers = Executors.newCachedThreadPool { task -> Thread(task, "aegis-ssh-gateway").apply { isDaemon = true } }
     private val monitor = Executors.newSingleThreadScheduledExecutor { task -> Thread(task, "aegis-ssh-addresses").apply { isDaemon = true } }
@@ -94,39 +95,47 @@ internal class AppScopedSshGateway(
             }
             connections.add(client)
             connections.add(backend)
-        }
-        workers.execute {
-            try {
-                backend.connect(InetSocketAddress("127.0.0.1", port), 3_000)
-                client.tcpNoDelay = true
-                backend.tcpNoDelay = true
-                workers.execute {
-                    try {
-                        client.getInputStream().copyTo(backend.getOutputStream())
-                    } catch (_: Exception) {
-                        // Disconnects close both directions, including any active SFTP transfer.
-                    } finally {
-                        runCatching { client.close() }
-                        runCatching { backend.close() }
-                    }
-                }
-                backend.getInputStream().copyTo(client.getOutputStream())
-            } catch (_: Exception) {
-                // No fallback to an unguarded endpoint.
-            } finally {
-                runCatching { client.close() }
-                runCatching { backend.close() }
-                connections.remove(client)
-                connections.remove(backend)
-                slots.release()
-            }
+            workers.execute { forward(client, backend, port) }
         }
         return true
     }
 
+    private fun forward(
+        client: Socket,
+        backend: Socket,
+        port: Int,
+    ) {
+        try {
+            backend.connect(InetSocketAddress("127.0.0.1", port), 3_000)
+            client.tcpNoDelay = true
+            backend.tcpNoDelay = true
+            workers.execute {
+                try {
+                    client.getInputStream().copyTo(backend.getOutputStream())
+                } catch (_: Exception) {
+                    // Disconnects close both directions, including any active SFTP transfer.
+                } finally {
+                    runCatching { client.close() }
+                    runCatching { backend.close() }
+                }
+            }
+            backend.getInputStream().copyTo(client.getOutputStream())
+        } catch (_: Exception) {
+            // No fallback to an unguarded endpoint.
+        } finally {
+            runCatching { client.close() }
+            runCatching { backend.close() }
+            synchronized(lock) {
+                connections.remove(client)
+                connections.remove(backend)
+            }
+            slots.release()
+        }
+    }
+
     fun disconnectSessions() =
         synchronized(lock) {
-            connections.toList().forEach { runCatching { it.close() } }
+            connections.forEach { runCatching { it.close() } }
         }
 
     override fun close() =

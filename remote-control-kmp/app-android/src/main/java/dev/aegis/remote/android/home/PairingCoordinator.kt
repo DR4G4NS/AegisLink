@@ -1,18 +1,6 @@
 package dev.aegis.remote.android.home
 
-import android.app.Application
-import android.net.Uri
-import android.provider.OpenableColumns
 import android.util.Log
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
-import dev.aegis.remote.android.R
-import dev.aegis.remote.android.clipboard.AndroidClipboardBridge
-import dev.aegis.remote.android.clipboard.AndroidClipboardProtocolBridge
-import dev.aegis.remote.android.clipboard.AndroidClipboardSyncGate
-import dev.aegis.remote.android.input.AndroidInputProtocolBridge
-import dev.aegis.remote.android.input.AndroidTrackpadGestureMapper
-import dev.aegis.remote.android.input.AndroidVisualPointerMapper
 import dev.aegis.remote.android.pairing.AndroidLocalPairingClient
 import dev.aegis.remote.android.pairing.AndroidLocalPairingCrypto
 import dev.aegis.remote.android.pairing.AndroidLocalPairingQrVerifier
@@ -23,120 +11,30 @@ import dev.aegis.remote.android.pairing.LocalPairingPollingOutcome
 import dev.aegis.remote.android.pairing.PairingQrTransport
 import dev.aegis.remote.android.pairing.awaitLocalPairingDecision
 import dev.aegis.remote.android.pairing.isTransientLocalPairingFailure
-import dev.aegis.remote.android.pairing.resolveVerifiedLocalPairingEndpoint
-import dev.aegis.remote.android.routing.AndroidRouteHealthChecker
-import dev.aegis.remote.android.routing.AndroidTurnConfigProvider
-import dev.aegis.remote.android.routing.DEFAULT_ANDROID_STUN_URLS
 import dev.aegis.remote.android.security.AndroidDeviceIdentityStore
-import dev.aegis.remote.android.security.AndroidRemoteOperationException
 import dev.aegis.remote.android.security.AndroidSshEnrollmentKeyStore
-import dev.aegis.remote.android.security.AndroidSshHealthChecker
-import dev.aegis.remote.android.security.encodePrivateKeyCredentials
-import dev.aegis.remote.android.service.AegisSessionService
-import dev.aegis.remote.android.webrtc.AndroidLocalProtocolClient
-import dev.aegis.remote.android.webrtc.AndroidRtcLiveStats
-import dev.aegis.remote.android.webrtc.AndroidWebRtcViewerSession
-import dev.aegis.remote.android.wol.AndroidWakeOnLanSender
-import dev.aegis.remote.core.clipboard.ClipboardSyncDecision
-import dev.aegis.remote.core.input.KeyCode
-import dev.aegis.remote.core.input.MouseButtonType
-import dev.aegis.remote.core.input.RemoteInputEvent
-import dev.aegis.remote.core.model.AegisFailureCodes
 import dev.aegis.remote.core.model.AuthMethod
-import dev.aegis.remote.core.model.ClipboardPayload
-import dev.aegis.remote.core.model.ConnectionRoute
-import dev.aegis.remote.core.model.DevicePermissions
 import dev.aegis.remote.core.model.DeviceProfile
 import dev.aegis.remote.core.model.DeviceProfileId
-import dev.aegis.remote.core.model.DevicePublicIdentity
 import dev.aegis.remote.core.model.HostAddress
-import dev.aegis.remote.core.model.HostKeyFingerprint
-import dev.aegis.remote.core.model.MacAddress
-import dev.aegis.remote.core.model.MonitorId
-import dev.aegis.remote.core.model.MonitorInfo
-import dev.aegis.remote.core.model.RelayConfig
-import dev.aegis.remote.core.model.RelayDeviceId
-import dev.aegis.remote.core.model.RouteDiagnostics
-import dev.aegis.remote.core.model.SessionId
-import dev.aegis.remote.core.model.SshCredentialsRef
-import dev.aegis.remote.core.model.StunTurnConfig
-import dev.aegis.remote.core.model.VideoConfig
 import dev.aegis.remote.core.model.WakeOnLanCapability
-import dev.aegis.remote.core.model.WakeOnLanConfig
 import dev.aegis.remote.core.model.withAdvertisedPairingUrls
 import dev.aegis.remote.core.pairing.LocalPairedProfile
 import dev.aegis.remote.core.pairing.LocalPairingQrPayloadParser
-import dev.aegis.remote.core.pairing.LocalPairingRequestBody
 import dev.aegis.remote.core.pairing.LocalPairingRequestStatus
-import dev.aegis.remote.core.pairing.localPairingDeviceProofPayload
-import dev.aegis.remote.core.pairing.localPairingProofPayload
 import dev.aegis.remote.core.pairing.localProtocolTokenPayload
-import dev.aegis.remote.core.relay.RelayDeviceEvent
-import dev.aegis.remote.core.routing.BasicConnectionRouteManager
-import dev.aegis.remote.core.routing.ConnectionRouteManager
-import dev.aegis.remote.core.security.KeyRotationReason
-import dev.aegis.remote.core.security.P256SessionE2ee
 import dev.aegis.remote.core.security.SecureCredentialStore
-import dev.aegis.remote.core.security.canonicalOpenSshSha256Fingerprint
-import dev.aegis.remote.core.session.AdaptiveQualitySessionController
-import dev.aegis.remote.core.session.ExponentialBackoffReconnectionManager
-import dev.aegis.remote.core.session.PrepareVisualSessionUseCase
-import dev.aegis.remote.core.session.RemoteSessionState
-import dev.aegis.remote.core.session.ResolveSshRouteUseCase
-import dev.aegis.remote.core.session.SshRoutePlan
-import dev.aegis.remote.core.session.VisualReconnectionDecision
-import dev.aegis.remote.core.session.VisualReconnectionDecisionContext
-import dev.aegis.remote.core.session.VisualReconnectionPolicy
-import dev.aegis.remote.core.session.VisualSessionPlan
-import dev.aegis.remote.core.sftp.SftpPath
-import dev.aegis.remote.core.sftp.SftpSession
-import dev.aegis.remote.core.sftp.SftpTransferCancellation
-import dev.aegis.remote.core.sftp.TransferProgress
-import dev.aegis.remote.core.sftp.TransferResumeCapability
 import dev.aegis.remote.core.storage.DeviceProfileRepository
-import dev.aegis.remote.core.terminal.TerminalInput
-import dev.aegis.remote.core.terminal.TerminalKeyStroke
-import dev.aegis.remote.core.terminal.TerminalSession
-import dev.aegis.remote.core.webrtc.DataChannelClient
-import dev.aegis.remote.core.webrtc.VideoSessionState
-import dev.aegis.remote.protocol.ControlCommand
-import dev.aegis.remote.protocol.ProtocolDataChannelClient
-import dev.aegis.remote.protocol.ProtocolMessage
-import dev.aegis.remote.protocol.ProtocolMessageChannel
-import dev.aegis.remote.protocol.ProtocolSignalingClient
-import dev.aegis.remote.relayclient.KtorRelayClient
-import dev.aegis.remote.relayclient.RelayIdentityLifecycleCoordinator
-import dev.aegis.remote.relayclient.RelayIdentityRotationPendingException
-import dev.aegis.remote.relayclient.openE2eeProtocolMessageChannel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import org.webrtc.SurfaceViewRenderer
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.security.MessageDigest
-import java.util.Base64
-import java.util.UUID
 
 internal data class PairingCoordinatorDependencies(
     val state: StateFlow<AndroidHomeUiState>,
     val scope: CoroutineScope,
     val cleanupScope: CoroutineScope,
-    val application: Application,
     val repository: DeviceProfileRepository,
     val credentialStore: SecureCredentialStore,
     val localPairingClient: AndroidLocalPairingClient,
@@ -146,7 +44,7 @@ internal data class PairingCoordinatorDependencies(
     val localPairingIdentityStore: AndroidPairingIdentityStore,
     val deviceIdentityStore: AndroidDeviceIdentityStore,
     val sshEnrollmentKeyStore: AndroidSshEnrollmentKeyStore,
-    val sshHealthChecker: AndroidSshHealthChecker,
+    val checkPairedSsh: (DeviceProfile, String) -> Unit,
     val updateState: ((AndroidHomeUiState) -> AndroidHomeUiState) -> Unit,
 )
 
@@ -156,7 +54,6 @@ internal class PairingCoordinator(
     private val state = dependencies.state
     private val scope = dependencies.scope
     private val cleanupScope = dependencies.cleanupScope
-    private val application = dependencies.application
     private val repository = dependencies.repository
     private val credentialStore = dependencies.credentialStore
     private val localPairingClient = dependencies.localPairingClient
@@ -164,9 +61,6 @@ internal class PairingCoordinator(
     private val localPairingQrVerifier = dependencies.localPairingQrVerifier
     private val localPairingCrypto = dependencies.localPairingCrypto
     private val localPairingIdentityStore = dependencies.localPairingIdentityStore
-    private val deviceIdentityStore = dependencies.deviceIdentityStore
-    private val sshEnrollmentKeyStore = dependencies.sshEnrollmentKeyStore
-    private val sshHealthChecker = dependencies.sshHealthChecker
     private val updateState = dependencies.updateState
     private var pairingJob: Job? = null
 
@@ -286,9 +180,7 @@ internal class PairingCoordinator(
         autoSubmit: Boolean = false,
     ) {
         runCatching {
-            pairingLog(
-                "Scanned pairing QR (${rawPayload.length} chars, prefix=${rawPayload.take(16)})",
-            )
+            pairingLog("Scanned pairing QR")
             localPairingQrVerifier.verify(localPairingQrPayloadParser.parse(PairingQrTransport.decode(rawPayload)))
         }.onSuccess { payload ->
             val currentDraft = state.value.localPairingDraft
@@ -564,10 +456,14 @@ internal class PairingCoordinator(
                 defaultMonitorId = existing?.defaultMonitorId,
                 qualityPreference = existing?.qualityPreference ?: dev.aegis.remote.core.model.QualityMode.Balanced,
                 vpnHost = existing?.vpnHost,
+                remoteSshPort = existing?.remoteSshPort,
             ).withAdvertisedPairingUrls(
                 listOfNotNull(draft.pairingUrl.takeIf { it.isNotBlank() }) + draft.pairingUrls,
             )
         repository.saveProfile(saved)
+        // The saved profile now owns the key. Cancelling a later check must never discard it.
+        updateState { it.afterPairingApproval(saved.id, identity.displayName, message) }
+        dependencies.checkPairedSsh(saved, draft.pairingUrl)
         if (existing != null && existing.id != saved.id) {
             repository.deleteProfile(existing.id)
         }
@@ -579,58 +475,6 @@ internal class PairingCoordinator(
             ?.credentialsRef
             ?.takeIf { it != sshCredentialRef }
             ?.let { oldRef -> runCatching { credentialStore.deleteSecret(oldRef) } }
-        updateState { current ->
-            current.copy(
-                localPairingBusy = true,
-                screen = AndroidHomeScreenMode.Detail,
-                selectedProfileId = saved.id,
-                localPairingMessage = application.getString(R.string.ssh_health_after_pairing),
-                sshHealth = SshHealthUiState(checking = true, message = application.getString(R.string.ssh_health_after_pairing)),
-                errorMessage = null,
-            )
-        }
-        val healthResult = runCatching { sshHealthChecker.check(saved) }
-        updateState { current ->
-            healthResult.fold(
-                onSuccess = { health ->
-                    current.copy(
-                        localPairingBusy = false,
-                        selectedProfileId = saved.id,
-                        localPairingDraft = LocalPairingDraft(phoneName = identity.displayName),
-                        localPairingMessage = message,
-                        localPairingStage = LocalPairingStage.Approved,
-                        sshHealth =
-                            SshHealthUiState(
-                                checking = false,
-                                healthy = true,
-                                message = application.getString(R.string.ssh_health_ok, health.endpoint, health.elapsedMillis.toInt()),
-                            ),
-                        errorMessage = null,
-                    )
-                },
-                onFailure = { error ->
-                    val failureMessage =
-                        (error as? AndroidRemoteOperationException)?.failure?.let { failure ->
-                            buildString {
-                                append(failure.code)
-                                append(": ")
-                                append(failure.summary)
-                                failure.nextAction?.let { append(" ").append(it) }
-                                append(" Correlation: ").append(failure.correlationId)
-                            }
-                        } ?: (error.message ?: application.getString(R.string.ssh_health_failed))
-                    current.copy(
-                        localPairingBusy = false,
-                        selectedProfileId = saved.id,
-                        localPairingDraft = LocalPairingDraft(phoneName = identity.displayName),
-                        localPairingMessage = failureMessage,
-                        localPairingStage = LocalPairingStage.NetworkError,
-                        sshHealth = SshHealthUiState(checking = false, healthy = false, message = failureMessage),
-                        errorMessage = failureMessage,
-                    )
-                },
-            )
-        }
     }
 
     private fun finishLocalPairingRequest(
@@ -668,16 +512,7 @@ internal class PairingCoordinator(
 
                         LocalPairingRequestStatus.Pending -> LocalPairingStage.AwaitingApproval
                     },
-                errorMessage =
-                    when (status) {
-                        LocalPairingRequestStatus.Unknown -> "The PC no longer recognizes this pairing request. $message"
-
-                        LocalPairingRequestStatus.Rejected,
-                        LocalPairingRequestStatus.Expired,
-                        -> message
-
-                        else -> message
-                    },
+                errorMessage = if (status == LocalPairingRequestStatus.Unknown) "The PC no longer recognizes this pairing request. $message" else message,
             )
         }
     }

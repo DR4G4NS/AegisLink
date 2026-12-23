@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="viewer_remote">Conexión remota</string>
+    <string name="viewer_sent">Enviado al PC.</string>
+    <string name="viewer_need_session">Abre la pantalla remota para enviar texto.</string>
+    <string name="viewer_empty">No hay texto para copiar.</string>
+    <string name="viewer_action_failed">No se pudo realizar la acción. Comprueba la conexión y vuelve a intentarlo.</string>
+    <string name="viewer_paused">Sin conexión</string>
+    <string name="viewer_connecting">Conectando…</string>
+    <string name="viewer_offline_help">Comprueba que el PC esté encendido y que AegisLink siga abierto. Después, vuelve a conectar.</string>
+    <string name="viewer_access_full">Puedes controlar el PC y compartir texto.</string>
+    <string name="viewer_access_control">Puedes usar el ratón y el teclado. El portapapeles está desactivado.</string>
+    <string name="viewer_access_clipboard">Puedes ver la pantalla y compartir texto. El control remoto está desactivado.</string>
+    <string name="viewer_access_view">Solo puedes ver la pantalla. El control y el portapapeles están desactivados.</string>
+    <string name="viewer_screen">Pantalla %1$d</string>
+    <string name="viewer_main_screen">Pantalla %1$d · Principal</string>
+    <string name="viewer_quality_motion">Para mover el puntero y desplazarte con menos retraso.</string>
+    <string name="viewer_quality_balanced">Combina una imagen clara con movimientos fluidos.</string>
+    <string name="viewer_quality_detail">Para leer texto pequeño. Puede consumir más datos.</string>
+    <string name="viewer_quality_battery">Reduce la frecuencia de imagen para ahorrar batería.</string>
+    <string name="viewer_quality_data">Reduce el consumo de datos en redes móviles.</string>
+</resources>

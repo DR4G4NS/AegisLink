@@ -37,17 +37,20 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
+import java.net.ConnectException
 import java.nio.file.Files
 import java.nio.file.attribute.AclFileAttributeView
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermission
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.Inflater
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -87,9 +90,18 @@ class DesktopAgentTest {
                 )
             server.emit(request)
             agent.approvePairing("req-1")
+            assertEquals(setOf("req-1"), agent.state.value.approvingPairingIds)
+            agent.approvePairing("req-1")
+            agent.rejectPairing("req-1")
 
             advanceUntilIdle()
 
+            assertEquals(1, server.approveCalls)
+            assertTrue(server.rejectedRequests.isEmpty())
+            assertTrue(
+                agent.state.value.approvingPairingIds
+                    .isEmpty(),
+            )
             assertTrue(
                 agent.state.value.pendingPairingRequests
                     .isEmpty(),
@@ -109,7 +121,8 @@ class DesktopAgentTest {
     @Test
     fun startPublishesQrReadyLocalPairingPayload() =
         runTest {
-            val agent = DesktopAgent(FakeLocalPairingServer(), trustStore = InMemoryDeviceTrustStore(), scope = serviceScope())
+            val server = FakeLocalPairingServer()
+            val agent = DesktopAgent(server, trustStore = InMemoryDeviceTrustStore(), scope = serviceScope())
 
             agent.start()
             advanceUntilIdle()
@@ -129,6 +142,21 @@ class DesktopAgentTest {
             assertEquals("token-initial", payload.tokenId)
             assertEquals(Long.MAX_VALUE, payload.expiresAtEpochMillis)
             assertNotNull(payload.hostIdentity)
+
+            server.alternativeHosts = listOf("100.80.20.10")
+            agent.refreshPairingQr()
+            advanceUntilIdle()
+
+            val state = agent.state.value
+            val renewed = inflatePairingQrPayload(assertNotNull(state.pairingQrPayload))
+            assertEquals("100.80.20.10", state.tailscaleHost)
+            assertEquals(payload.pairingUrl, state.pairingUrl)
+            assertEquals(
+                listOf(payload.pairingUrl, "https://100.80.20.10:48291"),
+                Json.decodeFromString(LocalPairingQrPayload.serializer(), renewed).pairingUrls,
+            )
+            agent.stop()
+            assertEquals(null, agent.state.value.tailscaleHost)
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -449,6 +477,66 @@ class DesktopAgentTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun failedOpenSshEnrollmentClosesRequestAndClearsSafeErrorOnRetry() =
+        runTest {
+            val server = FakeLocalPairingServer()
+            val ssh = FakeAegisOpenSshManager()
+            val agent =
+                DesktopAgent(
+                    server,
+                    trustStore = InMemoryDeviceTrustStore(),
+                    openSshProvisioner = ssh,
+                    clock = { 100L },
+                    scope = serviceScope(),
+                )
+            agent.start()
+            advanceUntilIdle()
+            val request =
+                DesktopPairingRequest(
+                    requestId = "ssh-failure",
+                    deviceName = "Android",
+                    fingerprint = "SHA256:phone",
+                    requestedAtEpochMillis = 100L,
+                    remote = false,
+                    localProtocolToken = "test-local-token",
+                    publicIdentity = relayIdentity(24),
+                    sshPublicKey = TEST_SSH_PUBLIC_KEY,
+                )
+            ssh.enrollmentError = IllegalStateException("SSH-7334: sensitive local details")
+            server.emit(request)
+            agent.approvePairing(request.requestId)
+            advanceUntilIdle()
+
+            assertEquals(listOf(request.requestId), server.rejectedRequests)
+            assertEquals("SSH-7334", agent.state.value.pairingApprovalError)
+            assertTrue(
+                agent.state.value.pendingPairingRequests
+                    .isEmpty(),
+            )
+            assertTrue(
+                agent.state.value.approvingPairingIds
+                    .isEmpty(),
+            )
+            assertTrue(
+                agent.state.value.authorizedDevices
+                    .isEmpty(),
+            )
+            assertTrue(
+                agent.state.value.logs
+                    .none { "sensitive local details" in it.message },
+            )
+            assertTrue(ssh.removedDeviceIds.isEmpty())
+            ssh.enrollmentError = null
+            server.emit(request.copy(requestId = "retry"))
+            assertEquals(null, agent.state.value.pairingApprovalError)
+            agent.approvePairing("retry")
+            advanceUntilIdle()
+            assertNotNull(server.approvedProfile)
+            assertEquals(null, agent.state.value.pairingApprovalError)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun failedPairingApprovalRollsBackGhostTrustRecord() =
         runTest {
             val store = InMemoryDeviceTrustStore()
@@ -482,6 +570,16 @@ class DesktopAgentTest {
             agent.approvePairing("req-failed")
             advanceUntilIdle()
 
+            assertEquals("PAIRING_FAILED", agent.state.value.pairingApprovalError)
+            assertEquals(listOf("req-failed"), server.rejectedRequests)
+            assertTrue(
+                agent.state.value.pendingPairingRequests
+                    .isEmpty(),
+            )
+            assertTrue(
+                agent.state.value.approvingPairingIds
+                    .isEmpty(),
+            )
             assertTrue(store.listAuthorizedDevices().isEmpty())
             assertEquals(
                 AgentLogEventCode.PairingApprovalFailed,
@@ -1290,6 +1388,125 @@ class DesktopAgentTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun relayRegistrationRetriesTransportWithBackoffBeforeOpeningEvents() =
+        runTest {
+            val relay = FakeDesktopRelayConnector().apply { registrationFailures = 2 }
+            val agent = relayTestAgent(relay)
+            agent.start()
+            runCurrent()
+            assertEquals(RelayConfigurationMessageCode.Reconnecting, agent.state.value.relayConfigurationMessageCode)
+            assertEquals("transport", agent.state.value.relayConfigurationMessageContext["reason"])
+            assertEquals("1", agent.state.value.relayConfigurationMessageContext["retrySeconds"])
+            assertTrue(agent.state.value.pairingServerRunning)
+            assertFalse(agent.state.value.relayConnected)
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals(2, relay.registrations.size)
+            assertEquals(0, relay.eventOpenCalls)
+            assertEquals("2", agent.state.value.relayConfigurationMessageContext["retrySeconds"])
+            advanceUntilIdle()
+            assertEquals(3, relay.registrations.size)
+            assertEquals(1, relay.eventOpenCalls)
+            assertTrue(agent.state.value.relayConnected)
+            assertEquals(RelayConfigurationMessageCode.Connected, agent.state.value.relayConfigurationMessageCode)
+            assertTrue(
+                agent.state.value.logs
+                    .none { it.context["action"] == "registration-failed" },
+            )
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun relayRetryBudgetStopsUntilManualRetryAndDoesNotRepeatIdentityFailures() =
+        runTest {
+            val relay = FakeDesktopRelayConnector().apply { registrationFailures = 3 }
+            val agent = relayTestAgent(relay)
+            agent.start()
+            advanceUntilIdle()
+            assertEquals(3, relay.registrations.size)
+            assertEquals(RelayConfigurationMessageCode.ConnectionFailed, agent.state.value.relayConfigurationMessageCode)
+            assertEquals("transport", agent.state.value.relayConfigurationMessageContext["reason"])
+            assertEquals(
+                1,
+                agent.state.value.logs
+                    .count { it.context["action"] == "reconnect-exhausted" },
+            )
+            relay.registrationError = IllegalArgumentException("identity mismatch")
+            agent.retryRelayConnection()
+            advanceUntilIdle()
+            assertEquals(4, relay.registrations.size)
+            assertEquals(null, agent.state.value.relayConfigurationMessageContext["reason"])
+            agent.retryRelayConnection()
+            advanceUntilIdle()
+            assertEquals(5, relay.registrations.size)
+            assertTrue(agent.state.value.relayConnected)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun pausingPersistsAcrossRestartsAndDoesNotChangeRelayPermissions() =
+        runTest {
+            val settings = FileDesktopAppSettingsRepository(Files.createTempDirectory("aegis-paused-relay").resolve("settings.json"))
+            val relay = FakeDesktopRelayConnector().apply { registrationFailures = 1 }
+            val agent = relayTestAgent(relay, settings)
+            agent.start()
+            runCurrent()
+            agent.setRelayPaused(true)
+            advanceUntilIdle()
+            assertEquals(1, relay.registrations.size)
+            assertTrue(agent.state.value.relayPaused)
+            assertTrue(agent.state.value.remoteAccessEnabled)
+            assertEquals(RelayConfigurationMessageCode.Paused, agent.state.value.relayConfigurationMessageCode)
+            agent.stop()
+
+            val nextRelay = FakeDesktopRelayConnector(events = MutableSharedFlow())
+            val restarted = relayTestAgent(nextRelay, settings)
+            restarted.start()
+            advanceUntilIdle()
+            restarted.retryRelayConnection()
+            advanceUntilIdle()
+            assertTrue(nextRelay.registrations.isEmpty())
+            assertTrue(restarted.state.value.pairingServerRunning)
+            assertTrue(restarted.state.value.relayPaused)
+            assertEquals(nextRelay.relayUrl, restarted.state.value.relayUrl)
+            restarted.setRelayPaused(false)
+            advanceUntilIdle()
+            assertEquals(listOf(true), nextRelay.registrations)
+            assertTrue(restarted.state.value.relayConnected)
+            restarted.setRelayPaused(true)
+            advanceUntilIdle()
+            assertFalse(restarted.state.value.relayConnected)
+            assertEquals(1, nextRelay.closedEventStreams)
+            assertEquals(0, nextRelay.revocations)
+            restarted.stop()
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun unconfiguredRelayDoesNotLogOrAttemptRegistration() =
+        runTest {
+            val agent = relayTestAgent(null)
+            agent.start()
+            advanceUntilIdle()
+            agent.retryRelayConnection()
+            advanceUntilIdle()
+            assertTrue(agent.state.value.pairingServerRunning)
+            assertEquals(RelayConfigurationMessageCode.NotConfigured, agent.state.value.relayConfigurationMessageCode)
+            assertTrue(
+                agent.state.value.logs
+                    .none { it.eventCode == AgentLogEventCode.RelayConnectionChanged },
+            )
+        }
+
+    @Test
+    fun relayCleanupPreservesDirectChannels() {
+        val channels = ConcurrentHashMap(mapOf("relay:pc" to 1, "local:phone" to 2))
+        assertEquals(listOf(1), channels.detachRelayValues())
+        assertEquals(mapOf("local:phone" to 2), channels.toMap())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun relayEventFailureReRegistersWithBackoff() =
         runTest {
             val relay = FakeDesktopRelayConnector().apply { eventOpenFailures = 1 }
@@ -1945,6 +2162,20 @@ class DesktopAgentTest {
 
 private fun TestScope.serviceScope(): CoroutineScope = CoroutineScope(coroutineContext + SupervisorJob())
 
+private fun TestScope.relayTestAgent(
+    relay: DesktopRelayConnector?,
+    settings: FileDesktopAppSettingsRepository = FileDesktopAppSettingsRepository(Files.createTempDirectory("aegis-test-relay").resolve("settings.json")),
+): DesktopAgent =
+    DesktopAgent(
+        pairingServer = FakeLocalPairingServer(),
+        trustStore = InMemoryDeviceTrustStore(),
+        relayConnector = relay,
+        relayReconnectionPolicy = BoundedDesktopRelayReconnectPolicy(maxAttempts = 2),
+        settingsRepository = settings,
+        relayConfigRepository = settings,
+        scope = serviceScope(),
+    )
+
 class DesktopPlatformCapabilityDetectorTest {
     @Test
     fun windowsCapabilitiesAreAvailableWhenNotHeadless() {
@@ -2047,6 +2278,9 @@ private class FakeLocalPairingServer(
     private var protocolCallback: (suspend (LocalProtocolChannelRequest) -> Unit)? = null
     private var pairingEventCallback: ((PairingServerEvent) -> Unit)? = null
     var approvedProfile: LocalPairedProfile? = null
+    var approveCalls = 0
+    val rejectedRequests = mutableListOf<String>()
+    var alternativeHosts: List<String> = emptyList()
 
     override suspend fun start(
         onPairingRequest: suspend (DesktopPairingRequest) -> PairingRequestDispatchResult,
@@ -2071,11 +2305,14 @@ private class FakeLocalPairingServer(
         requestId: String,
         profile: LocalPairedProfile,
     ) {
+        approveCalls += 1
         approvalError?.let { throw it }
         approvedProfile = profile
     }
 
-    override fun reject(requestId: String) = Unit
+    override fun reject(requestId: String) {
+        rejectedRequests += requestId
+    }
 
     suspend fun emit(request: DesktopPairingRequest): PairingRequestDispatchResult =
         callback?.invoke(request)
@@ -2101,10 +2338,12 @@ private class FakeLocalPairingServer(
             expiresAtEpochMillis = Long.MAX_VALUE,
             hostIdentity = relayIdentity(77),
             hostSignature = "test-signature",
+            alternativeHosts = alternativeHosts,
         )
 }
 
 private class FakeAegisOpenSshManager : AegisOpenSshManager {
+    var enrollmentError: Throwable? = null
     val removedDeviceIds = mutableListOf<String>()
     val removalResults = ArrayDeque<AegisSshKeyRemovalResult>()
     var removalError: Throwable? = null
@@ -2128,8 +2367,9 @@ private class FakeAegisOpenSshManager : AegisOpenSshManager {
     override suspend fun enrollAuthorizedKey(
         publicKey: String,
         deviceId: String,
-    ): AegisSshBootstrapResult =
-        AegisSshBootstrapResult(
+    ): AegisSshBootstrapResult {
+        enrollmentError?.let { throw it }
+        return AegisSshBootstrapResult(
             username = "aegis-test",
             port = 48_222,
             hostKeyFingerprint =
@@ -2145,6 +2385,7 @@ private class FakeAegisOpenSshManager : AegisOpenSshManager {
                     authorizedKeysPath = "C:\\ProgramData\\Aegis\\OpenSSH\\authorized_keys",
                 ),
         )
+    }
 
     override suspend fun removeAuthorizedKey(deviceId: String): AegisSshKeyRemovalResult {
         removedDeviceIds += deviceId
@@ -2242,6 +2483,10 @@ private class FakeDesktopRelayConnector(
     var revocations = 0
     var closed = false
     var eventOpenFailures = 0
+    var eventOpenCalls = 0
+    var closedEventStreams = 0
+    var registrationFailures = 0
+    var registrationError: Throwable? = null
 
     override suspend fun register(
         displayName: String,
@@ -2249,6 +2494,14 @@ private class FakeDesktopRelayConnector(
     ): RelayRegistration {
         registeredDisplayName = displayName
         registrations += remoteAccessEnabled
+        registrationError?.let {
+            registrationError = null
+            throw it
+        }
+        if (registrationFailures > 0) {
+            registrationFailures -= 1
+            throw ConnectException("relay temporarily unavailable")
+        }
         return RelayRegistration(
             relayDeviceId = registeredRelayDeviceId,
             authToken = RelayAuthToken("token-1", 2_000L),
@@ -2258,11 +2511,16 @@ private class FakeDesktopRelayConnector(
     override suspend fun localPublicIdentity(): DevicePublicIdentity = localIdentity
 
     override suspend fun openDeviceEvents(): Flow<RelayDeviceEvent> {
+        eventOpenCalls += 1
         if (eventOpenFailures > 0) {
             eventOpenFailures -= 1
-            error("event stream unavailable")
+            throw ConnectException("event stream unavailable")
         }
         return events
+    }
+
+    override suspend fun closeDeviceEvents() {
+        closedEventStreams += 1
     }
 
     override suspend fun approveSession(
