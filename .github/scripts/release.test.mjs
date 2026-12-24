@@ -22,9 +22,12 @@ test('annotated tags resolve to the underlying commit before publication', () =>
 });
 
 const devFiles = [
-  'windows/app-debug.apk', 'windows/Aegis-Remote-Desktop-Setup-0.2.0.exe',
+  'windows/app-android-debug.apk', 'windows/Aegis-Remote-Desktop-Setup-0.2.0.exe',
   'linux/aegis-remote-desktop_0.2.0_amd64.deb', 'linux/aegis-remote-desktop-0.2.0-1.x86_64.rpm',
-  'windows/bom.json', 'windows/bom.xml', 'windows/app-release-unsigned.apk', 'reports/test.html',
+  'aegis-windows-test-artifacts/build/reports/cyclonedx/bom.json',
+  'aegis-windows-test-artifacts/build/reports/cyclonedx/bom.xml',
+  'aegis-windows-test-artifacts/build/reports/cyclonedx-direct/bom.json',
+  'aegis-windows-test-artifacts/shared/build/reports/cyclonedx-direct/bom.xml', 'windows/app-release-unsigned.apk', 'reports/test.html',
 ];
 
 async function fixture(t, names = devFiles) {
@@ -48,6 +51,17 @@ test('development release selects only installable packages and inventories, wit
     const [hash, name] = line.split('  ');
     assert.equal(hash, createHash('sha256').update(await readFile(path.join(options.output, name))).digest('hex'));
   }
+});
+
+test('legacy debug APK names are still accepted when there is a single APK', async t => {
+  const opts = await fixture(t, devFiles.map(name => name.replace('app-android-debug.apk', 'app-debug.apk')));
+  const bundle = await prepareBundle(opts);
+  assert.ok(bundle.assets.includes('Aegis-Android-0.2.0-dev.apk'));
+});
+
+test('per-module inventories cannot substitute for the aggregate report', async t => {
+  const opts = await fixture(t, devFiles.filter(name => !name.endsWith('cyclonedx/bom.json')));
+  await assert.rejects(prepareBundle(opts), /aggregate BOM/);
 });
 
 test('missing Windows installer stops publication', async t => {

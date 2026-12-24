@@ -37,13 +37,23 @@ export async function prepareBundle({ kind, tag, input, output }) {
   if (kind === 'signed' && tag !== `v${version}`) throw new Error('Tag and package version differ');
   const escapedVersion = version.replaceAll('.', '\\.');
   const entries = [[setup, path.basename(setup)]];
+  const aggregate = ext => {
+    // The CI artifact includes per-module CycloneDX reports as well as the aggregate.
+    const matches = files.filter(file => {
+      const rel = path.relative(input, file).split(path.sep).join('/');
+      return [`aegis-windows-test-artifacts/build/reports/cyclonedx/bom.${ext}`,
+              `build/reports/cyclonedx/bom.${ext}`].includes(rel);
+    });
+    if (matches.length !== 1) throw new Error(`Expected exactly one aggregate BOM (${ext}); found ${matches.length}`);
+    return matches[0];
+  };
   if (kind === 'development') {
     entries.push(
-      [one(/^app-debug\.apk$/), `Aegis-Android-${version}-dev.apk`],
+      [one(/^app(?:-android)?-debug\.apk$/), `Aegis-Android-${version}-dev.apk`],
       [one(new RegExp(`^aegis-remote-desktop_${escapedVersion}_amd64\\.deb$`)), `aegis-remote-desktop_${version}_amd64.deb`],
       [one(new RegExp(`^aegis-remote-desktop-${escapedVersion}-1\\.x86_64\\.rpm$`)), `aegis-remote-desktop-${version}-1.x86_64.rpm`],
-      [one(/^bom\.json$/), `aegis-sbom-${version}.json`],
-      [one(/^bom\.xml$/), `aegis-sbom-${version}.xml`],
+      [aggregate('json'), `aegis-sbom-${version}.json`],
+      [aggregate('xml'), `aegis-sbom-${version}.xml`],
     );
   } else {
     for (const name of [
